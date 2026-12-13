@@ -1,0 +1,5 @@
+IDONT NODE 0.2.1
+
+Independent Go Node service package. The established service name, installation paths, environment keys, API-key behavior, listeners and Panel integration identifiers are retained for in-place upgrade compatibility.
+
+The requested public release version is 0.2.1; the source baseline is the supplied 0.6.10-dev tree.
