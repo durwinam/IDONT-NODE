@@ -781,8 +781,26 @@ log "Node binary build preflight succeeded."
 
 if [[ "$UPDATE_MODE" != true ]]; then
   log "Installing Xray and checksum-pinned GeoIP/GeoSite assets..."
-  XRAY_INSTALLER_URL="$(sed -nE 's/^XRAY_INSTALLER_URL[[:space:]]*\?=[[:space:]]*(.*)$/\1/p' "$SOURCE_DIR/Makefile" | head -n1)"
-  [[ -n "$XRAY_INSTALLER_URL" ]] || fail "The Node Makefile does not define XRAY_INSTALLER_URL."
+  # Resolve the Xray installer URL from the Makefile without assuming one
+  # specific Make assignment operator or whitespace style. Some source archives
+  # omit this variable entirely, so retain the known, commit-pinned compatible
+  # installer URL as a safe fallback. Administrators may override it explicitly.
+  XRAY_INSTALLER_URL="${NODE_XRAY_INSTALLER_URL:-$(awk '
+    /^[[:space:]]*(export[[:space:]]+)?XRAY_INSTALLER_URL[[:space:]]*([?:+]?=)/ {
+      line=$0
+      sub(/^[[:space:]]*(export[[:space:]]+)?XRAY_INSTALLER_URL[[:space:]]*/, "", line)
+      sub(/^[^=]*=[[:space:]]*/, "", line)
+      sub(/[[:space:]]*#.*/, "", line)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+      sub(/\r$/, "", line)
+      if (line ~ /^https:\/\/[^[:space:]]+$/) { print line; exit }
+    }
+  ' "$SOURCE_DIR/Makefile" 2>/dev/null || true)}"
+  if [[ -z "$XRAY_INSTALLER_URL" ]]; then
+    XRAY_INSTALLER_URL="https://github.com/PasarGuard/scripts/raw/1fce1b19aaa54449ec0abdc4098b49027a170705/install_core.sh"
+    warn "XRAY_INSTALLER_URL is absent from the Makefile; using the pinned compatibility installer."
+  fi
+  [[ "$XRAY_INSTALLER_URL" == https://* ]] || fail "XRAY_INSTALLER_URL must use HTTPS."
   log "Using pinned Xray release: $XRAY_TAG"
   case "$GOARCH" in amd64) XRAY_ARCH=64 ;; arm64) XRAY_ARCH=arm64-v8a ;; esac
   XRAY_INSTALLER="$(mktemp)"
