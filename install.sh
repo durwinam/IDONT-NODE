@@ -57,6 +57,83 @@ SAN_ENTRIES=""
 log(){ printf '\033[1;34m[IDONT-NODE]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[1;33m[WARNING]\033[0m %s\n' "$*" >&2; }
 fail(){ printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# GeoIP/GeoSite pins are owned by the installer rather than Makefile targets.
+# This keeps bootstrap installs working even when GitHub's version-tag archive
+# contains an older Makefile that has no install_geofiles target.
+install_xray_geofiles(){
+  local geo_tag="202610202206"
+  local geo_repo="Loyalsoldier/v2ray-rules-dat"
+  local geoip_sha="4a1b1eddabf5614fa51dd93ac0498856cb82dd65933cd6d6d5890d8c7bb5e902"
+  local geosite_sha="9a4f9f84cf6201cf135afbc9d67190359cdc28e4e02e2e9f3e2b359cac317ed2"
+  local geo_dir stage url status
+  command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required to verify Xray GeoIP/GeoSite assets."
+  [[ -x /usr/local/bin/xray ]] || fail "Xray binary is missing; cannot validate GeoIP/GeoSite assets."
+
+  geo_dir="/usr/local/share/xray"
+  install -d -m 0755 "$geo_dir"
+  stage="$(mktemp -d "$geo_dir/.idont-geofiles.XXXXXX")"
+  url="https://github.com/${geo_repo}/releases/download/${geo_tag}"
+  log "Downloading pinned GeoIP/GeoSite assets from ${geo_repo} (${geo_tag})..."
+
+  cleanup_geofiles(){ [[ -z "${stage:-}" || ! -d "$stage" ]] || rm -rf -- "$stage"; }
+  trap 'cleanup_geofiles; cleanup_installer_tmp' EXIT
+
+  local name expected actual attempt downloaded
+  for name in geoip.dat geosite.dat; do
+    if [[ "$name" == geoip.dat ]]; then expected="$geoip_sha"; else expected="$geosite_sha"; fi
+    downloaded=false
+    for attempt in 1 2 3; do
+      if curl -fsSL --retry 2 --retry-delay 2 "$url/$name" -o "$stage/$name"; then
+        downloaded=true
+        break
+      fi
+      warn "Download of $name failed (attempt $attempt/3)."
+      sleep 2
+    done
+    [[ "$downloaded" == true && -s "$stage/$name" ]] || fail "Could not download a non-empty $name from $url."
+    actual="$(sha256sum "$stage/$name" | awk '{print tolower($1)}')"
+    [[ "$actual" == "${expected,,}" ]] || fail "SHA256 mismatch for $name: received $actual, expected ${expected,,}. Existing installed GeoIP/GeoSite files were not replaced."
+    log "$name checksum verified."
+  done
+
+  # Validate the downloaded pair before replacing the currently installed pair.
+  # Keep this probe config inside the installer so older tagged source archives
+  # do not need to ship testdata/geofiles-check.json.
+  cat > "$stage/geofiles-check.json" <<'GEOFILES_CHECK_CONFIG'
+{
+  "log": {"loglevel": "warning"},
+  "outbounds": [
+    {"tag": "direct", "protocol": "freedom"},
+    {"tag": "block", "protocol": "blackhole"}
+  ],
+  "routing": {
+    "rules": [
+      {"ip": ["geoip:private", "geoip:us", "geoip:de", "geoip:nl", "geoip:gb", "geoip:fr", "geoip:fi", "geoip:tr", "geoip:ae", "geoip:ir", "geoip:ru", "geoip:cn", "geoip:cloudflare", "geoip:telegram"], "outboundTag": "direct"},
+      {"domain": ["geosite:category-ads-all", "geosite:category-ir", "geosite:category-gov-ir", "geosite:private", "geosite:google", "geosite:openai", "geosite:netflix", "geosite:telegram", "geosite:speedtest", "geosite:cn", "geosite:geolocation-!cn", "geosite:gfw", "geosite:win-spy"], "outboundTag": "block"}
+    ]
+  }
+}
+GEOFILES_CHECK_CONFIG
+  status=0
+  local xray_output
+  xray_output="$(XRAY_LOCATION_ASSET="$stage" /usr/local/bin/xray run -test -c "$stage/geofiles-check.json" 2>&1)" || status=$?
+  printf '%s\n' "$xray_output"
+  if [[ "$status" -ne 0 ]] || [[ "$xray_output" != *"Configuration OK"* ]]; then
+    fail "Downloaded GeoIP/GeoSite files failed Xray validation. Existing installed files were not replaced."
+  fi
+
+  # Same-filesystem renames keep each final file replacement atomic.
+  chmod 0644 "$stage/geoip.dat" "$stage/geosite.dat"
+  mv -f -- "$stage/geoip.dat" "$geo_dir/geoip.dat"
+  mv -f -- "$stage/geosite.dat" "$geo_dir/geosite.dat"
+  chown root:root "$geo_dir/geoip.dat" "$geo_dir/geosite.dat"
+  chmod 0644 "$geo_dir/geoip.dat" "$geo_dir/geosite.dat"
+  [[ -s "$geo_dir/geoip.dat" && -s "$geo_dir/geosite.dat" ]] || fail "GeoIP/GeoSite installation verification failed in $geo_dir."
+  log "GeoIP and GeoSite installed and verified in $geo_dir."
+  rm -rf -- "$stage"
+  stage=""
+}
 cleanup_installer_tmp(){
   [[ -z "${BUILD_STAGE_DIR:-}" || ! -d "$BUILD_STAGE_DIR" ]] || rm -rf -- "$BUILD_STAGE_DIR"
   [[ -z "${SOURCE_BOOTSTRAP_DIR:-}" || ! -d "$SOURCE_BOOTSTRAP_DIR" ]] || rm -rf -- "$SOURCE_BOOTSTRAP_DIR"
@@ -233,7 +310,9 @@ EXISTING_API_PORT="$API_PORT"
 for value in "$SERVICE_PORT" "$API_PORT"; do
   [[ "$value" =~ ^[0-9]+$ ]] && (( value >= 1 && value <= 65535 )) || fail "Invalid port in installer arguments or existing Node environment: $value"
 done
-[[ -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -d "$SOURCE_DIR/cmd/node" ]] || fail "Invalid Node source tree: $SOURCE_DIR"
+[[ -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -f "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE" && -f "$SOURCE_DIR/backend/backend.go" && -f "$SOURCE_DIR/controller/controller.go" && -f "$SOURCE_DIR/update.sh" && -f "$SOURCE_DIR/cmd/node/main.go" ]] || fail "Incomplete IDONT-NODE source tree: $SOURCE_DIR"
+SOURCE_VERSION="$(tr -d '\r\n' < "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE")"
+[[ "$SOURCE_VERSION" == "$VERSION" ]] || fail "Source version ${SOURCE_VERSION:-unknown} does not match installer version $VERSION. Refusing to mix installer and source versions."
 
 [[ -r /etc/os-release ]] || fail "Cannot detect Linux distribution."
 . /etc/os-release
@@ -808,13 +887,11 @@ if [[ "$UPDATE_MODE" != true ]]; then
   bash "$XRAY_INSTALLER" --tag "$XRAY_TAG" --os linux --arch "$XRAY_ARCH"
   rm -f "$XRAY_INSTALLER"
   XRAY_INSTALLER=""
-  # Run the GeoIP/GeoSite target from the actual source tree. The installer may
-  # be launched from /root, a temporary directory, or a streamed bootstrap, so
-  # a plain `make install_geofiles` would search the caller's directory and fail
-  # with "No rule to make target" even when the source Makefile has the target.
-  [[ -f "$SOURCE_DIR/Makefile" ]] || fail "Node Makefile is missing; cannot install GeoIP/GeoSite assets."
-  make --no-print-directory -C "$SOURCE_DIR" GEOFILES_SUDO= install_geofiles
   [[ -x /usr/local/bin/xray ]] || fail "Xray binary was not installed."
+  # Install and validate GeoIP/GeoSite directly. This intentionally avoids
+  # `make install_geofiles`, which may not exist in the version-tagged source
+  # archive selected by the bootstrap installer.
+  install_xray_geofiles
   [[ -s /usr/local/share/xray/geoip.dat ]] || fail "Xray GeoIP asset is missing or empty after installation."
   [[ -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoSite asset is missing or empty after installation."
   log "Installing MTG sidecar binary..."
