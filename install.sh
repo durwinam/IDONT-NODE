@@ -808,9 +808,15 @@ if [[ "$UPDATE_MODE" != true ]]; then
   bash "$XRAY_INSTALLER" --tag "$XRAY_TAG" --os linux --arch "$XRAY_ARCH"
   rm -f "$XRAY_INSTALLER"
   XRAY_INSTALLER=""
-  GEOFILES_SUDO= make install_geofiles
+  # Run the GeoIP/GeoSite target from the actual source tree. The installer may
+  # be launched from /root, a temporary directory, or a streamed bootstrap, so
+  # a plain `make install_geofiles` would search the caller's directory and fail
+  # with "No rule to make target" even when the source Makefile has the target.
+  [[ -f "$SOURCE_DIR/Makefile" ]] || fail "Node Makefile is missing; cannot install GeoIP/GeoSite assets."
+  make --no-print-directory -C "$SOURCE_DIR" GEOFILES_SUDO= install_geofiles
   [[ -x /usr/local/bin/xray ]] || fail "Xray binary was not installed."
-  [[ -s /usr/local/share/xray/geoip.dat && -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoIP/GeoSite assets are missing."
+  [[ -s /usr/local/share/xray/geoip.dat ]] || fail "Xray GeoIP asset is missing or empty after installation."
+  [[ -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoSite asset is missing or empty after installation."
   log "Installing MTG sidecar binary..."
   GOBIN=/usr/local/bin go install github.com/9seconds/mtg/v2@v2.3.0
   [[ -x /usr/local/bin/mtg ]] || fail "MTG installation failed."
