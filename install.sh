@@ -57,82 +57,16 @@ SAN_ENTRIES=""
 log(){ printf '\033[1;34m[IDONT-NODE]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[1;33m[WARNING]\033[0m %s\n' "$*" >&2; }
 fail(){ printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
-
-# GeoIP/GeoSite pins are owned by the installer rather than Makefile targets.
-# This keeps bootstrap installs working even when GitHub's version-tag archive
-# contains an older Makefile that has no install_geofiles target.
-install_xray_geofiles(){
-  local geo_tag="202610202206"
-  local geo_repo="Loyalsoldier/v2ray-rules-dat"
-  local geoip_sha="4a1b1eddabf5614fa51dd93ac0498856cb82dd65933cd6d6d5890d8c7bb5e902"
-  local geosite_sha="9a4f9f84cf6201cf135afbc9d67190359cdc28e4e02e2e9f3e2b359cac317ed2"
-  local geo_dir stage url status
-  command -v sha256sum >/dev/null 2>&1 || fail "sha256sum is required to verify Xray GeoIP/GeoSite assets."
-  [[ -x /usr/local/bin/xray ]] || fail "Xray binary is missing; cannot validate GeoIP/GeoSite assets."
-
-  geo_dir="/usr/local/share/xray"
-  install -d -m 0755 "$geo_dir"
-  stage="$(mktemp -d "$geo_dir/.idont-geofiles.XXXXXX")"
-  url="https://github.com/${geo_repo}/releases/download/${geo_tag}"
-  log "Downloading pinned GeoIP/GeoSite assets from ${geo_repo} (${geo_tag})..."
-
-  cleanup_geofiles(){ [[ -z "${stage:-}" || ! -d "$stage" ]] || rm -rf -- "$stage"; }
-  trap 'cleanup_geofiles; cleanup_installer_tmp' EXIT
-
-  local name expected actual attempt downloaded
-  for name in geoip.dat geosite.dat; do
-    if [[ "$name" == geoip.dat ]]; then expected="$geoip_sha"; else expected="$geosite_sha"; fi
-    downloaded=false
-    for attempt in 1 2 3; do
-      if curl -fsSL --retry 2 --retry-delay 2 "$url/$name" -o "$stage/$name"; then
-        downloaded=true
-        break
-      fi
-      warn "Download of $name failed (attempt $attempt/3)."
-      sleep 2
-    done
-    [[ "$downloaded" == true && -s "$stage/$name" ]] || fail "Could not download a non-empty $name from $url."
-    actual="$(sha256sum "$stage/$name" | awk '{print tolower($1)}')"
-    [[ "$actual" == "${expected,,}" ]] || fail "SHA256 mismatch for $name: received $actual, expected ${expected,,}. Existing installed GeoIP/GeoSite files were not replaced."
-    log "$name checksum verified."
-  done
-
-  # Validate the downloaded pair before replacing the currently installed pair.
-  # Keep this probe config inside the installer so older tagged source archives
-  # do not need to ship testdata/geofiles-check.json.
-  cat > "$stage/geofiles-check.json" <<'GEOFILES_CHECK_CONFIG'
-{
-  "log": {"loglevel": "warning"},
-  "outbounds": [
-    {"tag": "direct", "protocol": "freedom"},
-    {"tag": "block", "protocol": "blackhole"}
-  ],
-  "routing": {
-    "rules": [
-      {"ip": ["geoip:private", "geoip:us", "geoip:de", "geoip:nl", "geoip:gb", "geoip:fr", "geoip:fi", "geoip:tr", "geoip:ae", "geoip:ir", "geoip:ru", "geoip:cn", "geoip:cloudflare", "geoip:telegram"], "outboundTag": "direct"},
-      {"domain": ["geosite:category-ads-all", "geosite:category-ir", "geosite:category-gov-ir", "geosite:private", "geosite:google", "geosite:openai", "geosite:netflix", "geosite:telegram", "geosite:speedtest", "geosite:cn", "geosite:geolocation-!cn", "geosite:gfw", "geosite:win-spy"], "outboundTag": "block"}
-    ]
-  }
-}
-GEOFILES_CHECK_CONFIG
-  status=0
-  local xray_output
-  xray_output="$(XRAY_LOCATION_ASSET="$stage" /usr/local/bin/xray run -test -c "$stage/geofiles-check.json" 2>&1)" || status=$?
-  printf '%s\n' "$xray_output"
-  if [[ "$status" -ne 0 ]] || [[ "$xray_output" != *"Configuration OK"* ]]; then
-    fail "Downloaded GeoIP/GeoSite files failed Xray validation. Existing installed files were not replaced."
+# NOTE: `openssl x509 -checkip/-checkhost` exits 0 even when the name does NOT match
+# (OpenSSL 3.x), so the exit status can never be trusted. Parse its verdict instead.
+cert_covers(){ # cert_covers <cert-file> <ip-or-dns>
+  local out
+  if [[ "$2" == *:* || "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    out="$(openssl x509 -in "$1" -noout -checkip "$2" </dev/null 2>&1 || true)"
+  else
+    out="$(openssl x509 -in "$1" -noout -checkhost "$2" </dev/null 2>&1 || true)"
   fi
-
-  # Same-filesystem renames keep each final file replacement atomic.
-  chmod 0644 "$stage/geoip.dat" "$stage/geosite.dat"
-  mv -f -- "$stage/geoip.dat" "$geo_dir/geoip.dat"
-  mv -f -- "$stage/geosite.dat" "$geo_dir/geosite.dat"
-  chown root:root "$geo_dir/geoip.dat" "$geo_dir/geosite.dat"
-  chmod 0644 "$geo_dir/geoip.dat" "$geo_dir/geosite.dat"
-  [[ -s "$geo_dir/geoip.dat" && -s "$geo_dir/geosite.dat" ]] || fail "GeoIP/GeoSite installation verification failed in $geo_dir."
-  log "GeoIP and GeoSite installed and verified in $geo_dir."
-  rm -rf -- "$stage"
-  stage=""
+  [[ "$out" == *"does match certificate"* ]]
 }
 cleanup_installer_tmp(){
   [[ -z "${BUILD_STAGE_DIR:-}" || ! -d "$BUILD_STAGE_DIR" ]] || rm -rf -- "$BUILD_STAGE_DIR"
@@ -310,9 +244,7 @@ EXISTING_API_PORT="$API_PORT"
 for value in "$SERVICE_PORT" "$API_PORT"; do
   [[ "$value" =~ ^[0-9]+$ ]] && (( value >= 1 && value <= 65535 )) || fail "Invalid port in installer arguments or existing Node environment: $value"
 done
-[[ -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -f "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE" && -f "$SOURCE_DIR/backend/backend.go" && -f "$SOURCE_DIR/controller/controller.go" && -f "$SOURCE_DIR/update.sh" && -f "$SOURCE_DIR/cmd/node/main.go" ]] || fail "Incomplete IDONT-NODE source tree: $SOURCE_DIR"
-SOURCE_VERSION="$(tr -d '\r\n' < "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE")"
-[[ "$SOURCE_VERSION" == "$VERSION" ]] || fail "Source version ${SOURCE_VERSION:-unknown} does not match installer version $VERSION. Refusing to mix installer and source versions."
+[[ -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -d "$SOURCE_DIR/cmd/node" ]] || fail "Invalid Node source tree: $SOURCE_DIR"
 
 [[ -r /etc/os-release ]] || fail "Cannot detect Linux distribution."
 . /etc/os-release
@@ -411,14 +343,14 @@ BBRCONF
 fi
 
 if [[ -z "$PUBLIC_ADDRESS" ]]; then
-  PUBLIC_ADDRESS="$(curl -4fsS --max-time 5 https://ifconfig.io 2>/dev/null || true)"
-fi
-if [[ -z "$PUBLIC_ADDRESS" ]]; then
-  PUBLIC_ADDRESS="$(curl -6fsS --max-time 5 https://ifconfig.io 2>/dev/null || true)"
+  for detect_url in https://ifconfig.io https://api.ipify.org https://icanhazip.com https://ipv4.icanhazip.com; do
+    candidate="$(curl -4fsS --max-time 5 "$detect_url" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$candidate" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then PUBLIC_ADDRESS="$candidate"; break; fi
+  done
 fi
 if [[ -z "$PUBLIC_ADDRESS" ]]; then
   PUBLIC_ADDRESS="127.0.0.1"
-  warn "Could not detect the public Node address. The generated certificate will cover localhost/loopback only; set --public-address before connecting remotely."
+  warn "Could not detect the public Node address. Interface IPs are still added to the certificate, but if the Panel will connect via a different/NAT public IP, re-run with --public-address <IP> or later run scripts/regen-cert.sh --ip <IP>."
 fi
 if [[ -z "$NODE_LISTEN_ADDRESSES" ]]; then
   PRIMARY_BIND_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
@@ -498,7 +430,12 @@ log "Runtime data:  $DATA_DIR"
 log "Listen addresses: $NODE_LISTEN_ADDRESSES"
 log "WireGuard routing support requires kernel WireGuard support and CAP_NET_ADMIN."
 
-CERT_SAN="DNS:localhost,IP:127.0.0.1"
+CERT_SAN="DNS:localhost,IP:127.0.0.1,IP:::1"
+# One certificate must work for loopback AND every address the Panel may use, so also
+# include all global IPs assigned to this server (covers public IPs, secondary IPs).
+while IFS= read -r iface_ip; do
+  [[ -n "$iface_ip" ]] && CERT_SAN+=",IP:$iface_ip"
+done < <(ip -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sort -u || true)
 while IFS= read -r listen_ip; do
   [[ "$listen_ip" == "0.0.0.0" || "$listen_ip" == "::" || "$listen_ip" == "127.0.0.1" || "$listen_ip" == *%* ]] && continue
   CERT_SAN+=",IP:$listen_ip"
@@ -517,6 +454,29 @@ for raw in sys.argv[1].split(","):
 PYSAN
 )
 
+# Final SAN list, computed once so fresh installs AND reinstalls use the same rule.
+if [[ "$PUBLIC_ADDRESS" != "127.0.0.1" ]]; then
+  if [[ "$PUBLIC_ADDRESS" == *:* || "$PUBLIC_ADDRESS" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    CERT_SAN+=",IP:$PUBLIC_ADDRESS"
+  else
+    CERT_SAN+=",DNS:$PUBLIC_ADDRESS"
+  fi
+fi
+if [[ -n "$SAN_ENTRIES" ]]; then CERT_SAN+=",$SAN_ENTRIES"; fi
+CERT_SAN="$(printf '%s' "$CERT_SAN" | tr ',' '\n' | awk '!seen[$0]++' | paste -sd, -)"
+log "Certificate SAN: $CERT_SAN"
+
+generate_self_signed_cert(){
+  mkdir -p "$(dirname "$KEY_FILE")" "$(dirname "$CERT_FILE")"
+  local cn="$PUBLIC_ADDRESS"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+    -keyout "$KEY_FILE" -out "$CERT_FILE" \
+    -days 3650 -nodes -subj "/CN=$cn" -addext "subjectAltName=$CERT_SAN" 2>/dev/null \
+    || fail "Could not generate the self-signed certificate."
+  chmod 0600 "$KEY_FILE"; chmod 0644 "$CERT_FILE"
+}
+
+CERT_ROTATED=false
 KEY_EXISTS=false
 CERT_EXISTS=false
 [[ -e "$KEY_FILE" ]] && KEY_EXISTS=true
@@ -570,30 +530,37 @@ elif [[ "$UPDATE_MODE" != true && "$KEY_EXISTS" == false ]]; then
     PRIVATE_PUBLIC_KEY="$(openssl pkey -in "$KEY_FILE" -pubout -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
     [[ -n "$CERT_PUBLIC_KEY" && "$CERT_PUBLIC_KEY" == "$PRIVATE_PUBLIC_KEY" ]] || fail "The supplied certificate and private key do not match."
     if [[ "$PUBLIC_ADDRESS_SET" == true && "$PUBLIC_ADDRESS" != "127.0.0.1" ]]; then
-      if [[ "$PUBLIC_ADDRESS" == *:* || "$PUBLIC_ADDRESS" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        openssl x509 -in "$CERT_FILE" -noout -checkip "$PUBLIC_ADDRESS" >/dev/null 2>&1 \
-          || fail "Supplied certificate does not cover IP $PUBLIC_ADDRESS."
-      else
-        openssl x509 -in "$CERT_FILE" -noout -checkhost "$PUBLIC_ADDRESS" >/dev/null 2>&1 \
-          || fail "Supplied certificate does not cover hostname $PUBLIC_ADDRESS."
-      fi
+      cert_covers "$CERT_FILE" "$PUBLIC_ADDRESS" \
+        || fail "Supplied certificate does not cover $PUBLIC_ADDRESS."
     fi
     log "Public certificate and private key installed."
   else
-    if [[ "$PUBLIC_ADDRESS" != "127.0.0.1" ]]; then
-      if [[ "$PUBLIC_ADDRESS" == *:* || "$PUBLIC_ADDRESS" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        CERT_SAN+=",IP:$PUBLIC_ADDRESS"
-      else
-        CERT_SAN+=",DNS:$PUBLIC_ADDRESS"
-      fi
-    fi
-    if [[ -n "$SAN_ENTRIES" ]]; then CERT_SAN+=",$SAN_ENTRIES"; fi
-    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
-      -keyout "$KEY_FILE" -out "$CERT_FILE" \
-      -days 3650 -nodes -subj "/CN=$PUBLIC_ADDRESS" -addext "subjectAltName=$CERT_SAN"
+    generate_self_signed_cert
     log "Self-signed certificate successfully generated."
   fi
 elif [[ "$KEY_EXISTS" == true ]]; then
+  MISSING_SAN=()
+  while IFS= read -r want; do
+    [[ -n "$want" ]] || continue
+    value="${want#*:}"
+    cert_covers "$CERT_FILE" "$value" || MISSING_SAN+=("$want")
+  done < <(printf '%s\n' "$CERT_SAN" | tr ',' '\n')
+  if ((${#MISSING_SAN[@]})); then
+    CERT_SUBJECT="$(openssl x509 -in "$CERT_FILE" -noout -subject 2>/dev/null | sed 's/^subject=\s*//')"
+    CERT_ISSUER="$(openssl x509 -in "$CERT_FILE" -noout -issuer 2>/dev/null | sed 's/^issuer=\s*//')"
+    if [[ "$UPDATE_MODE" != true && -z "$CERT_SOURCE_PATH" && -n "$CERT_SUBJECT" && "$CERT_SUBJECT" == "$CERT_ISSUER" ]]; then
+      TS="$(date -u +%Y%m%dT%H%M%SZ)"
+      cp -a "$CERT_FILE" "$CERT_FILE.bak.$TS"; cp -a "$KEY_FILE" "$KEY_FILE.bak.$TS"
+      warn "Existing self-signed certificate does not cover: ${MISSING_SAN[*]}"
+      warn "Re-issuing it with the full address list (old pair backed up as *.bak.$TS)."
+      generate_self_signed_cert
+      CERT_ROTATED=true
+      log "Certificate re-issued. Paste the certificate printed at the end into the Panel."
+    else
+      warn "Existing Node certificate does not cover: ${MISSING_SAN[*]}. Panel connections using those addresses fail with 'certificate invalid'."
+      warn "Fix: sudo bash scripts/regen-cert.sh --name $NODE_NAME --ip <address>   (self-signed certificates only)"
+    fi
+  fi
   openssl x509 -in "$CERT_FILE" -noout -checkend 86400 >/dev/null 2>&1 \
     || fail "Existing Node TLS certificate is expired or expires within 24 hours. Renew it deliberately and update the Panel's trusted CA."
   CERT_PUBLIC_KEY="$(openssl x509 -in "$CERT_FILE" -pubkey -noout | openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" \
@@ -603,13 +570,8 @@ elif [[ "$KEY_EXISTS" == true ]]; then
   [[ -n "$CERT_PUBLIC_KEY" && "$CERT_PUBLIC_KEY" == "$PRIVATE_PUBLIC_KEY" ]] \
     || fail "Existing Node TLS certificate and private key do not match. Restore the matching pair."
   if [[ "$PUBLIC_ADDRESS_SET" == true && "$PUBLIC_ADDRESS" != "127.0.0.1" ]]; then
-    if [[ "$PUBLIC_ADDRESS" == *:* || "$PUBLIC_ADDRESS" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-      openssl x509 -in "$CERT_FILE" -noout -checkip "$PUBLIC_ADDRESS" >/dev/null 2>&1 \
-        || fail "Existing Node certificate does not cover IP $PUBLIC_ADDRESS. Renew it deliberately and update the Panel's trusted CA."
-    else
-      openssl x509 -in "$CERT_FILE" -noout -checkhost "$PUBLIC_ADDRESS" >/dev/null 2>&1 \
-        || fail "Existing Node certificate does not cover hostname $PUBLIC_ADDRESS. Renew it deliberately and update the Panel's trusted CA."
-    fi
+    cert_covers "$CERT_FILE" "$PUBLIC_ADDRESS" \
+      || fail "Existing Node certificate does not cover $PUBLIC_ADDRESS. Renew it deliberately and update the Panel's trusted CA."
   fi
 fi
 
@@ -887,13 +849,9 @@ if [[ "$UPDATE_MODE" != true ]]; then
   bash "$XRAY_INSTALLER" --tag "$XRAY_TAG" --os linux --arch "$XRAY_ARCH"
   rm -f "$XRAY_INSTALLER"
   XRAY_INSTALLER=""
+  GEOFILES_SUDO= make install_geofiles
   [[ -x /usr/local/bin/xray ]] || fail "Xray binary was not installed."
-  # Install and validate GeoIP/GeoSite directly. This intentionally avoids
-  # `make install_geofiles`, which may not exist in the version-tagged source
-  # archive selected by the bootstrap installer.
-  install_xray_geofiles
-  [[ -s /usr/local/share/xray/geoip.dat ]] || fail "Xray GeoIP asset is missing or empty after installation."
-  [[ -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoSite asset is missing or empty after installation."
+  [[ -s /usr/local/share/xray/geoip.dat && -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoIP/GeoSite assets are missing."
   log "Installing MTG sidecar binary..."
   GOBIN=/usr/local/bin go install github.com/9seconds/mtg/v2@v2.3.0
   [[ -x /usr/local/bin/mtg ]] || fail "MTG installation failed."
@@ -1124,6 +1082,8 @@ Install root:  ${APP_ROOT}
 MTProto API:   ${NODE_LISTEN_ADDRESSES} (port ${API_PORT}/tcp)
 Please use the following Certificate in PasarGuard Panel (it's located in ${DATA_DIR}/certs):
 RESULT
+[[ "$CERT_ROTATED" != true ]] || printf '\033[1;33m[NOTE]\033[0m The certificate was re-issued: replace the certificate in the Panel for every node entry of this server.\n'
+printf 'Certificate covers: %s\n' "$CERT_SAN"
 cat "$CERT_FILE"
 cat <<RESULT
 

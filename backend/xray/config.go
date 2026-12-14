@@ -971,16 +971,15 @@ func (c *Config) checkPolicy() {
 	}
 
 	if c.Policy.System == nil {
-		c.Policy.System = &conf.SystemPolicy{
-			StatsInboundDownlink:  false,
-			StatsInboundUplink:    false,
-			StatsOutboundDownlink: true,
-			StatsOutboundUplink:   true,
-		}
-	} else {
-		c.Policy.System.StatsOutboundDownlink = true
-		c.Policy.System.StatsOutboundUplink = true
+		c.Policy.System = &conf.SystemPolicy{}
 	}
+	// Per-inbound usage accounting reads "inbound>>>tag>>>traffic>>>*" counters.
+	// Xray only creates them when these flags are on, so they are always forced
+	// on here; otherwise every inbound reports 0 B no matter how much traffic flows.
+	c.Policy.System.StatsInboundDownlink = true
+	c.Policy.System.StatsInboundUplink = true
+	c.Policy.System.StatsOutboundDownlink = true
+	c.Policy.System.StatsOutboundUplink = true
 }
 
 func (c *Config) GetLogFiles() (accessFile, errorFile string) {

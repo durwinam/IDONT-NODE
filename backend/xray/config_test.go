@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
@@ -185,5 +186,24 @@ func TestApplyAPIInjectsObservatoryWithNoEligibleOutbounds(t *testing.T) {
 	}
 	if len(sel) != 0 {
 		t.Fatalf("subjectSelector = %#v, want empty", sel)
+	}
+}
+
+func TestCheckPolicyForcesInboundStats(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no policy":        `{"inbounds":[],"outbounds":[]}`,
+		"policy no system": `{"policy":{"levels":{"0":{"statsUserOnline":true}}}}`,
+		"system disabled":  `{"policy":{"system":{"statsInboundUplink":false,"statsInboundDownlink":false}}}`,
+	} {
+		var cfg Config
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		cfg.checkPolicy()
+		sys := cfg.Policy.System
+		if sys == nil || !sys.StatsInboundUplink || !sys.StatsInboundDownlink ||
+			!sys.StatsOutboundUplink || !sys.StatsOutboundDownlink {
+			t.Fatalf("%s: inbound/outbound stats must be forced on, got %+v", name, sys)
+		}
 	}
 }

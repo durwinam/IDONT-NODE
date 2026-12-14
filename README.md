@@ -48,6 +48,14 @@ Example for a VPS with a WireGuard/WARP interface (replace the example addresses
 sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/main/install.sh)" @ install --listen-addresses "127.0.0.1,192.0.2.10,10.8.0.2"
 ```
 
+### TLS certificate and addresses
+
+The installer generates one self-signed certificate valid for **every** address the Panel may use: `localhost`, `127.0.0.1`, `::1`, all global IPs on the server's network interfaces, the detected/`--public-address` value and any `--san-entries`. The Panel verifies the address you enter against this list, so a node can be added as `127.0.0.1` or by its public IP with the same certificate.
+
+- Re-running the installer on an existing server automatically re-issues an incomplete **self-signed** certificate (old pair is backed up as `*.bak.<time>`); paste the newly printed certificate into the Panel. `--update` never rotates the certificate; it only warns.
+- Behind NAT or with an unusual public IP: `--public-address <IP>` at install time, or later `sudo bash scripts/regen-cert.sh --name <instance> --ip <IP>`.
+- Certificates you supply with `--cert-path/--key-path` are never replaced.
+
 ## Instance layout
 
 For an instance named `node-eu-1`, the defaults are:
