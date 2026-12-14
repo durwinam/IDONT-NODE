@@ -24,7 +24,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	addr := net.JoinHostPort(cfg.NodeHost, strconv.Itoa(cfg.ServicePort))
+	serviceAddresses := make([]string, 0, len(cfg.NodeHosts))
+	managementAddresses := make([]string, 0, len(cfg.NodeHosts))
+	for _, host := range cfg.NodeHosts {
+		serviceAddresses = append(serviceAddresses, net.JoinHostPort(host, strconv.Itoa(cfg.ServicePort)))
+		managementAddresses = append(managementAddresses, net.JoinHostPort(host, strconv.Itoa(cfg.APIPort)))
+	}
 
 	tlsConfig, err := tlsutil.LoadTLSCredentials(cfg.SslCertFile, cfg.SslKeyFile)
 	if err != nil {
@@ -39,8 +44,7 @@ func main() {
 	if err := mtprotoManager.LoadAndRestore(); err != nil {
 		log.Fatalf("Failed to restore MTProto proxies: %v", err)
 	}
-	managementAddr := net.JoinHostPort(cfg.NodeHost, strconv.Itoa(cfg.APIPort))
-	managementShutdown, err := rest.StartMTProtoManagementListener(tlsConfig, managementAddr, cfg, mtprotoManager)
+	managementShutdown, err := rest.StartMTProtoManagementListeners(tlsConfig, managementAddresses, cfg, mtprotoManager)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -54,9 +58,9 @@ func main() {
 	}()
 
 	if cfg.ServiceProtocol == "rest" {
-		shutdownFunc, service, err = rest.StartHttpListenerWithMTProto(tlsConfig, addr, cfg, mtprotoManager)
+		shutdownFunc, service, err = rest.StartHttpListenersWithMTProto(tlsConfig, serviceAddresses, cfg, mtprotoManager)
 	} else {
-		shutdownFunc, service, err = rpc.StartGRPCListener(tlsConfig, addr, cfg)
+		shutdownFunc, service, err = rpc.StartGRPCListeners(tlsConfig, serviceAddresses, cfg)
 	}
 	if err != nil {
 		log.Fatal(err)

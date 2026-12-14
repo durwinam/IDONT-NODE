@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
@@ -104,10 +105,16 @@ func StartHttpListener(tlsConfig *tls.Config, addr string, cfg *config.Config) (
 }
 
 func StartHttpListenerWithMTProto(tlsConfig *tls.Config, addr string, cfg *config.Config, manager *mtproto.Manager) (func(ctx context.Context) error, controller.Service, error) {
+	return StartHttpListenersWithMTProto(tlsConfig, []string{addr}, cfg, manager)
+}
+
+func StartHttpListenersWithMTProto(tlsConfig *tls.Config, addresses []string, cfg *config.Config, manager *mtproto.Manager) (func(ctx context.Context) error, controller.Service, error) {
+	if len(addresses) == 0 {
+		return nil, nil, errors.New("at least one HTTP listen address is required")
+	}
 	s := NewWithMTProto(cfg, manager)
 
 	httpServer := &http.Server{
-		Addr:              addr,
 		TLSConfig:         tlsConfig,
 		Handler:           s.Router,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -116,19 +123,26 @@ func StartHttpListenerWithMTProto(tlsConfig *tls.Config, addr string, cfg *confi
 		MaxHeaderBytes:    32 << 10,
 	}
 
-	// Test if we can listen on the port before starting the goroutine
-	listener, err := tls.Listen("tcp", addr, tlsConfig)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	go func() {
-		log.Println("HTTP Server listening on", addr)
-		log.Println("Press Ctrl+C to stop")
-		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("HTTP server error: %v", err)
+	listeners := make([]net.Listener, 0, len(addresses))
+	for _, addr := range addresses {
+		listener, err := tls.Listen("tcp", addr, tlsConfig)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return nil, nil, err
 		}
-	}()
+		listeners = append(listeners, listener)
+	}
+	for _, listener := range listeners {
+		listener := listener
+		go func() {
+			log.Println("HTTP Server listening on", listener.Addr())
+			if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("HTTP server error: %v", err)
+			}
+		}()
+	}
 
 	// Return a shutdown function for HTTP server
 	return httpServer.Shutdown, s, nil

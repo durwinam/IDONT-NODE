@@ -16,7 +16,8 @@ import (
 type Config struct {
 	ServicePort                 int
 	APIPort                     int
-	NodeHost                    string
+	NodeHost                    string // Deprecated compatibility field: first configured listener address.
+	NodeHosts                   []string
 	XrayExecutablePath          string
 	XrayAssetsPath              string
 	SslCertFile                 string
@@ -92,10 +93,16 @@ func Load() (*Config, error) {
 	}
 
 	var nodeHostErr error
-	cfg.NodeHost, nodeHostErr = parseNodeHost(GetEnv("NODE_HOST", "0.0.0.0"))
-	if nodeHostErr != nil {
-		return cfg, fmt.Errorf("invalid NODE_HOST: %w", nodeHostErr)
+	listenAddresses := strings.TrimSpace(GetEnv("NODE_LISTEN_ADDRESSES", ""))
+	if listenAddresses == "" {
+		// Backward compatibility for existing installations.
+		listenAddresses = GetEnv("NODE_HOST", "0.0.0.0")
 	}
+	cfg.NodeHosts, nodeHostErr = parseNodeHosts(listenAddresses)
+	if nodeHostErr != nil {
+		return cfg, fmt.Errorf("invalid NODE_LISTEN_ADDRESSES/NODE_HOST: %w", nodeHostErr)
+	}
+	cfg.NodeHost = cfg.NodeHosts[0]
 	if cfg.APIPort < 1 || cfg.APIPort > 65535 {
 		return cfg, fmt.Errorf("API_PORT must be between 1 and 65535")
 	}
@@ -109,17 +116,42 @@ func Load() (*Config, error) {
 	return cfg, apiKeyErr
 }
 
-// parseNodeHost validates the listener address. Silently falling back to loopback
-// can make a remote Node appear installed while the Panel cannot reach it.
-func parseNodeHost(value string) (string, error) {
-	host := strings.TrimSpace(value)
-	if strings.EqualFold(host, "localhost") {
-		return "127.0.0.1", nil
+// parseNodeHosts validates one or more comma-separated local listener IPs.
+// Wildcard addresses cannot be combined with specific addresses.
+func parseNodeHosts(value string) ([]string, error) {
+	parts := strings.Split(value, ",")
+	seen := make(map[string]struct{}, len(parts))
+	hosts := make([]string, 0, len(parts))
+	wildcard := false
+	for _, part := range parts {
+		host := strings.TrimSpace(part)
+		if strings.EqualFold(host, "localhost") {
+			host = "127.0.0.1"
+		}
+		if host == "" {
+			return nil, fmt.Errorf("empty listener address")
+		}
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an IP address (DNS names are not valid bind addresses)", host)
+		}
+		host = addr.String()
+		if _, ok := seen[host]; ok {
+			continue
+		}
+		seen[host] = struct{}{}
+		if addr.IsUnspecified() {
+			wildcard = true
+		}
+		hosts = append(hosts, host)
 	}
-	if _, err := netip.ParseAddr(host); err != nil {
-		return "", fmt.Errorf("%q is not an IP address (use an IP, 0.0.0.0, ::, or localhost)", value)
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("at least one listener address is required")
 	}
-	return host, nil
+	if wildcard && len(hosts) > 1 {
+		return nil, fmt.Errorf("wildcard addresses 0.0.0.0 or :: cannot be combined with specific addresses")
+	}
+	return hosts, nil
 }
 
 // NewTestConfig creates a config for testing

@@ -16,18 +16,18 @@ The installer supports multiple independent Node instances on one Linux server. 
 Without `--name`, the instance is named `itp-node`:
 
 ```bash
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/v0.2.1/install.sh)" @ install
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/main/install.sh)" @ install
 ```
 
 ### Named instance
 
 ```bash
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/v0.2.1/install.sh)" @ install --name node-eu-1
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/main/install.sh)" @ install --name node-eu-1
 ```
 
 The `--name` argument is optional. Instance names may contain letters, digits, dots, underscores and hyphens; they must start with a letter or digit and be no longer than 30 characters. The installer does not ask for the instance name interactively.
 
-> The one-line commands work when the repository's `v0.2.1` tag publishes `install.sh` at its root. If you are using a release archive, extract it and run `sudo bash install.sh` (or `sudo bash install.sh --name node-eu-1`) from the extracted project directory.
+> The bootstrap URL intentionally uses `main` so installation does not fail when a version tag has not yet been published. The installer first tries the matching `v<VERSION>` source archive and safely falls back to `main` only when that tag is unavailable and the source version file matches the installer version.
 
 ### Port setup
 
@@ -40,7 +40,13 @@ During a fresh interactive installation, the installer asks for these two ports 
 
 For each port, enter any unused TCP port from `1` through `65535`, or press Enter to accept the suggested default. The ports must be different. The installer checks for listeners and rejects occupied or duplicate ports before activating the service. The selected values are stored in that instance's `.env` file.
 
-Other setup options include gRPC or REST transport, generated or supplied TLS certificates, API key generation, listen/public addresses, SAN entries, optional Panel IP/CIDR firewall restrictions, and Xray release selection.
+Other setup options include gRPC or REST transport, generated or supplied TLS certificates, API key generation, listen/public addresses, SAN entries, optional Panel IP/CIDR firewall restrictions, and Xray release selection. By default, a fresh install binds to `127.0.0.1` plus the VPS's primary local interface IP (not `0.0.0.0`). You can explicitly bind to additional local/WARP interface IPs with `--listen-addresses "127.0.0.1,10.8.0.2,192.168.1.10"`. Every address must actually be assigned to a local interface; a public NAT address that is not assigned locally cannot be used as a bind address.
+
+Example for a VPS with a WireGuard/WARP interface (replace the example addresses with addresses actually assigned on the server):
+
+```bash
+sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/durwinam/IDONT-NODE/main/install.sh)" @ install --listen-addresses "127.0.0.1,192.0.2.10,10.8.0.2"
+```
 
 ## Instance layout
 

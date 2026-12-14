@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -38,6 +39,13 @@ func managementAPIKeyMiddleware(expected uuid.UUID) func(http.Handler) http.Hand
 }
 
 func StartMTProtoManagementListener(tlsConfig *tls.Config, addr string, cfg *config.Config, manager *mtproto.Manager) (func(context.Context) error, error) {
+	return StartMTProtoManagementListeners(tlsConfig, []string{addr}, cfg, manager)
+}
+
+func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, cfg *config.Config, manager *mtproto.Manager) (func(context.Context) error, error) {
+	if len(addresses) == 0 {
+		return nil, errors.New("at least one MTProto management listen address is required")
+	}
 	router := chi.NewRouter()
 	router.Use(LogRequest)
 	router.Use(managementAPIKeyMiddleware(cfg.ApiKey))
@@ -57,7 +65,6 @@ func StartMTProtoManagementListener(tlsConfig *tls.Config, addr string, cfg *con
 	router.Delete("/mtproto/proxies/{id}", s.DeleteMTProto)
 
 	server := &http.Server{
-		Addr:              addr,
 		TLSConfig:         tlsConfig,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -66,16 +73,26 @@ func StartMTProtoManagementListener(tlsConfig *tls.Config, addr string, cfg *con
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 << 10,
 	}
-	listener, err := tls.Listen("tcp", addr, tlsConfig)
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		log.Printf("MTProto management API listening on %s", addr)
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("MTProto management API error: %v", err)
+	listeners := make([]net.Listener, 0, len(addresses))
+	for _, addr := range addresses {
+		listener, err := tls.Listen("tcp", addr, tlsConfig)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return nil, err
 		}
-	}()
+		listeners = append(listeners, listener)
+	}
+	for _, listener := range listeners {
+		listener := listener
+		go func() {
+			log.Printf("MTProto management API listening on %s", listener.Addr())
+			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("MTProto management API error: %v", err)
+			}
+		}()
+	}
 	return server.Shutdown, nil
 }
 

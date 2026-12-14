@@ -3,3 +3,10 @@ IDONT NODE 0.2.1
 Independent Go Node service package. The established service name, installation paths, environment keys, API-key behavior, listeners and Panel integration identifiers are retained for in-place upgrade compatibility.
 
 The requested public release version is 0.2.1; the source baseline is the supplied 0.6.10-dev tree.
+
+Bootstrap and listener fixes:
+- The documented one-line installer now uses the main branch bootstrap URL, avoiding the missing v0.2.1 raw-file tag.
+- If the matching v0.2.1 source archive is unavailable, install.sh falls back to the main archive only after checking that its PASARGUARDPRO_NODE_RELEASE matches 0.2.1.
+- NODE_LISTEN_ADDRESSES supports multiple comma-separated local interface IPs. gRPC, REST and the MTProto management API bind to each configured address.
+- Fresh installs default to loopback plus the VPS primary local source IP; existing NODE_HOST settings remain supported for upgrade compatibility.
+- The installer validates that specific bind IPs are assigned to local interfaces. WARP/WireGuard addresses can be included once their interface is up.

@@ -26,6 +26,13 @@ func New(cfg *config.Config) *Service {
 }
 
 func StartGRPCListener(tlsConfig *tls.Config, addr string, cfg *config.Config) (func(ctx context.Context) error, controller.Service, error) {
+	return StartGRPCListeners(tlsConfig, []string{addr}, cfg)
+}
+
+func StartGRPCListeners(tlsConfig *tls.Config, addresses []string, cfg *config.Config) (func(ctx context.Context) error, controller.Service, error) {
+	if len(addresses) == 0 {
+		return nil, nil, fmt.Errorf("at least one gRPC listen address is required")
+	}
 	s := New(cfg)
 
 	creds := credentials.NewTLS(tlsConfig)
@@ -44,18 +51,26 @@ func StartGRPCListener(tlsConfig *tls.Config, addr string, cfg *config.Config) (
 	// Register the service
 	common.RegisterNodeServiceServer(grpcServer, s)
 
-	listener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
-	}
-
-	go func() {
-		log.Println("gRPC Server listening on", addr)
-		log.Println("Press Ctrl+C to stop")
-		if err = grpcServer.Serve(listener); err != nil {
-			log.Printf("gRPC server error: %v", err)
+	listeners := make([]net.Listener, 0, len(addresses))
+	for _, addr := range addresses {
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			for _, opened := range listeners {
+				_ = opened.Close()
+			}
+			return nil, nil, fmt.Errorf("failed to listen on %s: %w", addr, err)
 		}
-	}()
+		listeners = append(listeners, listener)
+	}
+	for _, listener := range listeners {
+		listener := listener
+		go func() {
+			log.Println("gRPC Server listening on", listener.Addr())
+			if err := grpcServer.Serve(listener); err != nil {
+				log.Printf("gRPC server error: %v", err)
+			}
+		}()
+	}
 
 	// Create a shutdown function for gRPC server
 	return func(ctx context.Context) error {

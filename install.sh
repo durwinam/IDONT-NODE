@@ -19,6 +19,9 @@ SOURCE_DIR=""
 SERVICE_PORT=62050
 API_PORT=62051
 NODE_HOST=0.0.0.0
+NODE_LISTEN_ADDRESSES="${NODE_LISTEN_ADDRESSES:-}"
+NODE_LISTEN_ADDRESSES_SET=false
+[[ -n "$NODE_LISTEN_ADDRESSES" ]] && NODE_LISTEN_ADDRESSES_SET=true
 PUBLIC_ADDRESS="${NODE_PUBLIC_ADDRESS:-}"
 PUBLIC_ADDRESS_SET=false
 [[ -n "$PUBLIC_ADDRESS" ]] && PUBLIC_ADDRESS_SET=true
@@ -52,7 +55,8 @@ Usage: sudo bash install.sh [options]
   --data-dir PATH      Persistent runtime data (default /var/lib/<name>)
   --service-port PORT  Panel RPC/REST port (default 62050)
   --api-port PORT      MTProto management API port (interactive prompt; suggested default 62051)
-  --node-host IP       Listen address (default 0.0.0.0)
+  --node-host IP       Legacy single listen address (default 0.0.0.0)
+  --listen-addresses IP[,IP...]  Bind only to these local interface IPs; supports loopback + VPS/WARP IPs
   --public-address IP_OR_DNS  Address used by the Panel; included in the TLS certificate
   --panel-address IP_OR_CIDR  Optional trusted Panel IP/CIDR; restricts UFW rules when supplied
   --allow-public-ports        Legacy compatibility flag; no network-policy choice is required
@@ -83,6 +87,7 @@ while (($#)); do
     --service-port) [[ $# -ge 2 ]] || fail "--service-port requires a port"; SERVICE_PORT="$2"; SERVICE_PORT_SET=true; shift 2 ;;
     --api-port) [[ $# -ge 2 ]] || fail "--api-port requires a port"; API_PORT="$2"; API_PORT_SET=true; shift 2 ;;
     --node-host) [[ $# -ge 2 ]] || fail "--node-host requires an IP"; NODE_HOST="$2"; NODE_HOST_SET=true; shift 2 ;;
+    --listen-addresses) [[ $# -ge 2 ]] || fail "--listen-addresses requires a comma-separated IP list"; NODE_LISTEN_ADDRESSES="$2"; NODE_LISTEN_ADDRESSES_SET=true; shift 2 ;;
     --public-address) [[ $# -ge 2 ]] || fail "--public-address requires an IP or DNS name"; PUBLIC_ADDRESS="$2"; PUBLIC_ADDRESS_SET=true; shift 2 ;;
     --panel-address) [[ $# -ge 2 ]] || fail "--panel-address requires an IP or CIDR"; PANEL_ADDRESS="$2"; shift 2 ;;
     --allow-public-ports) ALLOW_PUBLIC_PORTS=true; shift ;;
@@ -100,6 +105,12 @@ while (($#)); do
     *) fail "Unknown argument: $1" ;;
   esac
 done
+
+if [[ "$NODE_HOST_SET" == true ]]; then
+  [[ "$NODE_LISTEN_ADDRESSES_SET" != true ]] || fail "Use either --node-host or --listen-addresses, not both."
+  NODE_LISTEN_ADDRESSES="$NODE_HOST"
+  NODE_LISTEN_ADDRESSES_SET=true
+fi
 
 [[ "$NODE_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,29}$ ]] || fail "Invalid instance name. Use 1-30 letters, digits, dot, underscore or hyphen; first character must be alphanumeric."
 APP_NAME="$NODE_NAME"
@@ -149,10 +160,15 @@ if [[ ! -f "$SOURCE_DIR/go.mod" || ! -f "$SOURCE_DIR/Makefile" || ! -d "$SOURCE_
   SOURCE_BOOTSTRAP_DIR="$(mktemp -d /tmp/idont-node-source.XXXXXX)"
   SOURCE_ARCHIVE="$SOURCE_BOOTSTRAP_DIR/source.tar.gz"
   log "Fetching the complete IDONT-NODE source tree from GitHub..."
-  curl -fL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/tags/v${VERSION}.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source archive."
+  if ! curl -fsSL --retry 2 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/tags/v${VERSION}.tar.gz" -o "$SOURCE_ARCHIVE"; then
+    warn "Release tag v${VERSION} is not available; falling back to the main branch archive."
+    curl -fsSL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/heads/main.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source from the release tag or main branch."
+  fi
   tar -xzf "$SOURCE_ARCHIVE" -C "$SOURCE_BOOTSTRAP_DIR"
   SOURCE_DIR="$(find "$SOURCE_BOOTSTRAP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'IDONT-NODE-*' -print -quit)"
   [[ -n "$SOURCE_DIR" && -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -d "$SOURCE_DIR/cmd/node" ]] || fail "Downloaded archive does not contain a complete IDONT-NODE source tree."
+  SOURCE_VERSION="$(tr -d '\r\n' < "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE" 2>/dev/null || true)"
+  [[ "$SOURCE_VERSION" == "$VERSION" ]] || fail "Downloaded source version ${SOURCE_VERSION:-unknown} does not match installer version $VERSION. Refusing to install an unverified version."
 fi
 SOURCE_DIR="$(realpath "$SOURCE_DIR")"
 ENV_FILE="$CONFIG_DIR/.env"
@@ -169,8 +185,23 @@ if [[ -f "$ENV_FILE" ]]; then
   [[ -n "$SERVICE_PORT" ]] || SERVICE_PORT=62050
   [[ "$API_PORT_SET" == true ]] || API_PORT="$(read_env_value API_PORT || true)"
   [[ -n "$API_PORT" ]] || API_PORT=62051
-  [[ "$NODE_HOST_SET" == true ]] || NODE_HOST="$(read_env_value NODE_HOST || true)"
-  [[ -n "$NODE_HOST" ]] || NODE_HOST=0.0.0.0
+  if [[ "$NODE_LISTEN_ADDRESSES_SET" != true && "$NODE_HOST_SET" != true ]]; then
+    NODE_LISTEN_ADDRESSES="$(read_env_value NODE_LISTEN_ADDRESSES || true)"
+    if [[ -z "$NODE_LISTEN_ADDRESSES" ]]; then
+      NODE_LISTEN_ADDRESSES="$(read_env_value NODE_HOST || true)"
+    fi
+  fi
+  if [[ -z "$NODE_LISTEN_ADDRESSES" ]]; then
+    if [[ "$NODE_HOST_SET" != true ]]; then
+      NODE_HOST="$(read_env_value NODE_HOST || true)"
+    fi
+    if [[ -z "$NODE_HOST" && "$UPDATE_MODE" == true ]]; then
+      NODE_HOST=0.0.0.0
+    fi
+    if [[ -n "$NODE_HOST" && ( -f "$ENV_FILE" || "$NODE_HOST_SET" == true ) ]]; then
+      NODE_LISTEN_ADDRESSES="$NODE_HOST"
+    fi
+  fi
   CERT_FILE="$(read_env_value SSL_CERT_FILE || true)"
   KEY_FILE="$(read_env_value SSL_KEY_FILE || true)"
   GENERATED_CONFIG_PATH="$(read_env_value GENERATED_CONFIG_PATH || true)"
@@ -291,6 +322,16 @@ if [[ -z "$PUBLIC_ADDRESS" ]]; then
   PUBLIC_ADDRESS="127.0.0.1"
   warn "Could not detect the public Node address. The generated certificate will cover localhost/loopback only; set --public-address before connecting remotely."
 fi
+if [[ -z "$NODE_LISTEN_ADDRESSES" ]]; then
+  PRIMARY_BIND_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}' || true)"
+  if [[ -n "$PRIMARY_BIND_IP" ]]; then
+    NODE_LISTEN_ADDRESSES="127.0.0.1,$PRIMARY_BIND_IP"
+  else
+    NODE_LISTEN_ADDRESSES="127.0.0.1"
+    warn "Could not detect a local VPS interface IP. Node will bind to loopback only; specify --listen-addresses to enable Panel connectivity."
+  fi
+fi
+NODE_HOST="${NODE_LISTEN_ADDRESSES%%,*}"
 python3 - "$PUBLIC_ADDRESS" <<'PYADDRESS'
 import ipaddress, re, sys
 value = sys.argv[1].strip()
@@ -301,16 +342,44 @@ except ValueError:
         raise SystemExit("PUBLIC_ADDRESS must be a valid IP address or DNS name")
 PYADDRESS
 
-python3 - "$NODE_HOST" <<'PYVALIDATE'
+python3 - "$NODE_LISTEN_ADDRESSES" <<'PYVALIDATE'
 import ipaddress, sys
-value = sys.argv[1].strip()
-if value.lower() == "localhost":
-    raise SystemExit(0)
-try:
-    ipaddress.ip_address(value)
-except ValueError:
-    raise SystemExit("NODE_HOST must be an IP address, 0.0.0.0, ::, or localhost")
+parts = [p.strip() for p in sys.argv[1].split(",")]
+if not parts or any(not p for p in parts):
+    raise SystemExit("NODE_LISTEN_ADDRESSES must be a comma-separated list of IP addresses")
+addresses = []
+for value in parts:
+    if value.lower() == "localhost":
+        value = "127.0.0.1"
+    try:
+        addresses.append(ipaddress.ip_address(value))
+    except ValueError:
+        raise SystemExit(f"Invalid local listen IP: {value}")
+if any(a.is_unspecified for a in addresses) and len({str(a) for a in addresses}) > 1:
+    raise SystemExit("Do not mix 0.0.0.0/:: wildcard with specific listen IPs")
 PYVALIDATE
+python3 - "$NODE_LISTEN_ADDRESSES" <<'PYLOCAL'
+import ipaddress, json, subprocess, sys
+values = [v.strip() for v in sys.argv[1].split(",")]
+try:
+    interfaces = json.loads(subprocess.check_output(["ip", "-j", "address", "show"], text=True))
+except Exception as exc:
+    raise SystemExit(f"Could not inspect local interface addresses: {exc}")
+assigned = {"127.0.0.1", "::1"}
+for interface in interfaces:
+    for info in interface.get("addr_info", []):
+        local = info.get("local")
+        if local:
+            assigned.add(local.split("%", 1)[0])
+for value in values:
+    if value.lower() == "localhost":
+        value = "127.0.0.1"
+    addr = ipaddress.ip_address(value.split("%", 1)[0])
+    if addr.is_unspecified:
+        continue
+    if str(addr) not in assigned:
+        raise SystemExit(f"Listen address {value} is not assigned to a local interface. Add/activate the VPS or WARP interface first, or choose another IP.")
+PYLOCAL
 if [[ -n "$PANEL_ADDRESS" ]]; then
   python3 - "$PANEL_ADDRESS" <<'PYVALIDATE'
 import ipaddress, sys
@@ -328,20 +397,27 @@ printf '\033[1;36mVersion: %s\033[0m\n' "$VERSION"
 printf '\033[1;36m================================\033[0m\n'
 log "Binary/config: $APP_ROOT / $CONFIG_DIR"
 log "Runtime data:  $DATA_DIR"
-log "Listen host:   $NODE_HOST"
+log "Listen addresses: $NODE_LISTEN_ADDRESSES"
 log "WireGuard routing support requires kernel WireGuard support and CAP_NET_ADMIN."
 
 CERT_SAN="DNS:localhost,IP:127.0.0.1"
-if [[ "$NODE_HOST" != "0.0.0.0" && "$NODE_HOST" != "::" && "$NODE_HOST" != "localhost" && "$NODE_HOST" != *%* ]]; then
-  if python3 - "$NODE_HOST" <<'PYIP'
+while IFS= read -r listen_ip; do
+  [[ "$listen_ip" == "0.0.0.0" || "$listen_ip" == "::" || "$listen_ip" == "127.0.0.1" || "$listen_ip" == *%* ]] && continue
+  CERT_SAN+=",IP:$listen_ip"
+done < <(python3 - "$NODE_LISTEN_ADDRESSES" <<'PYSAN'
 import ipaddress, sys
-try:
-    ipaddress.ip_address(sys.argv[1])
-except ValueError:
-    raise SystemExit(1)
-PYIP
-  then CERT_SAN+=",IP:$NODE_HOST"; fi
-fi
+for raw in sys.argv[1].split(","):
+    value = raw.strip()
+    if value.lower() == "localhost":
+        value = "127.0.0.1"
+    try:
+        addr = ipaddress.ip_address(value)
+    except ValueError:
+        continue
+    if not addr.is_unspecified:
+        print(addr)
+PYSAN
+)
 
 KEY_EXISTS=false
 CERT_EXISTS=false
@@ -707,6 +783,7 @@ set_env_value(){  local key="$1" value="$2" force="${3:-false}"
 set_env_value SERVICE_PORT "$SERVICE_PORT" "$SERVICE_PORT_SET"
 set_env_value API_PORT "$API_PORT" "$API_PORT_SET"
 set_env_value NODE_HOST "$NODE_HOST" "$NODE_HOST_SET"
+set_env_value NODE_LISTEN_ADDRESSES "$NODE_LISTEN_ADDRESSES" true
 set_env_value SERVICE_PROTOCOL "$SERVICE_PROTOCOL" true
 set_env_value API_KEY "$API_KEY" true
 set_env_value SSL_CERT_FILE "$CERT_FILE"
@@ -810,7 +887,7 @@ Logs:          journalctl -u ${APP_NAME} -f
 Config:        ${ENV_FILE}
 Persistent:    ${DATA_DIR}
 Install root:  ${APP_ROOT}
-MTProto API:   ${NODE_HOST}:${API_PORT}/tcp
+MTProto API:   ${NODE_LISTEN_ADDRESSES} (port ${API_PORT}/tcp)
 Please use the following Certificate in PasarGuard Panel (it's located in ${DATA_DIR}/certs):
 RESULT
 cat "$CERT_FILE"
