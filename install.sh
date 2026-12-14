@@ -1,8 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 ORIGINAL_ARGS=("$@")
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" 2>/dev/null || true)"
+# This file may be executed normally or streamed through `bash -c ... @`.
+# Under the streamed form BASH_SOURCE[0] can be empty or point to the literal
+# argv0 (`@`), so never dereference it under `set -u` or assume it is a file.
+SCRIPT_SOURCE="${BASH_SOURCE[0]:-}"
+if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_SOURCE")" && pwd)"
+else
+  SCRIPT_DIR="$(pwd -P)"
+fi
+VERSION=""
+if [[ -f "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" ]]; then
+  VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE")"
+fi
 [[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.1"
 NODE_NAME="${NODE_INSTANCE_NAME:-itp-node}"
 APP_NAME="$NODE_NAME"
@@ -641,6 +652,11 @@ fi
 log "Selected ports:  $SERVICE_PORT/tcp (Node) and $API_PORT/tcp (MTProto API)"
 log "Resolving the Go toolchain and downloading locked modules..."
 cd "$SOURCE_DIR"
+# Prefer the reachable Go module mirror, then fall back to the official proxy
+# and direct VCS access. The pipe separator allows fallback on HTTP 403 as well.
+export GOPROXY="${GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}"
+export GOSUMDB="${GOSUMDB:-sum.golang.org}"
+log "Using Go module proxy chain: $GOPROXY"
 GOTOOLCHAIN=auto go mod download
 GO_VERSION="$(GOTOOLCHAIN=auto go env GOVERSION)"
 log "Using $GO_VERSION for linux/$GOARCH"
