@@ -57,6 +57,14 @@ SAN_ENTRIES=""
 log(){ printf '\033[1;34m[IDONT-NODE]\033[0m %s\n' "$*"; }
 warn(){ printf '\033[1;33m[WARNING]\033[0m %s\n' "$*" >&2; }
 fail(){ printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; exit 1; }
+cleanup_installer_tmp(){
+  [[ -z "${BUILD_STAGE_DIR:-}" || ! -d "$BUILD_STAGE_DIR" ]] || rm -rf -- "$BUILD_STAGE_DIR"
+  [[ -z "${SOURCE_BOOTSTRAP_DIR:-}" || ! -d "$SOURCE_BOOTSTRAP_DIR" ]] || rm -rf -- "$SOURCE_BOOTSTRAP_DIR"
+  [[ -z "${GO_BOOTSTRAP_DIR:-}" || ! -d "$GO_BOOTSTRAP_DIR" ]] || rm -rf -- "$GO_BOOTSTRAP_DIR"
+  [[ -z "${GO_TOOLCHAIN_STAGE:-}" || ! -d "$GO_TOOLCHAIN_STAGE" ]] || rm -rf -- "$GO_TOOLCHAIN_STAGE"
+  [[ -z "${XRAY_INSTALLER:-}" || ! -f "$XRAY_INSTALLER" ]] || rm -f -- "$XRAY_INSTALLER"
+}
+trap cleanup_installer_tmp EXIT
 usage(){ cat <<'HELP'
 IDONT-NODE installer
 Usage: sudo bash install.sh [options]
@@ -650,16 +658,127 @@ if [[ "$UPDATE_MODE" != true ]]; then
 fi
 
 log "Selected ports:  $SERVICE_PORT/tcp (Node) and $API_PORT/tcp (MTProto API)"
-log "Resolving the Go toolchain and downloading locked modules..."
+log "Preparing a dedicated, executable Go toolchain and downloading locked modules..."
 cd "$SOURCE_DIR"
-# Prefer the reachable Go module mirror, then fall back to the official proxy
-# and direct VCS access. The pipe separator allows fallback on HTTP 403 as well.
-export GOPROXY="${GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}"
+
+# Do not trust a pre-existing GOPROXY setting from the shell: it may point only
+# to proxy.golang.org, which is unreachable on some VPS regions. IDONT_GOPROXY
+# remains available as an explicit administrator override.
+export GOPROXY="${IDONT_GOPROXY:-https://goproxy.cn|https://proxy.golang.org|direct}"
 export GOSUMDB="${GOSUMDB:-sum.golang.org}"
+export GOMODCACHE="${IDONT_GOMODCACHE:-/var/cache/idont-node/go-mod}"
+export GOCACHE="${IDONT_GOCACHE:-/var/cache/idont-node/go-build}"
+install -d -m 0755 "$GOMODCACHE" "$GOCACHE"
 log "Using Go module proxy chain: $GOPROXY"
-GOTOOLCHAIN=auto go mod download
-GO_VERSION="$(GOTOOLCHAIN=auto go env GOVERSION)"
-log "Using $GO_VERSION for linux/$GOARCH"
+
+GO_REQUIRED_VERSION="$(awk '$1 == "go" { print $2; exit }' "$SOURCE_DIR/go.mod")"
+[[ "$GO_REQUIRED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Could not read a supported Go version from go.mod."
+GO_BOOTSTRAP_BIN=""
+for go_candidate in /usr/bin/go /usr/local/go/bin/go "$(command -v go || true)"; do
+  if [[ -n "$go_candidate" && -x "$go_candidate" ]] && env -u GOROOT GOTOOLCHAIN=local "$go_candidate" version >/dev/null 2>&1; then
+    GO_BOOTSTRAP_BIN="$go_candidate"
+    break
+  fi
+done
+[[ -n "$GO_BOOTSTRAP_BIN" ]] || fail "A working bootstrap Go installation is required to download Go ${GO_REQUIRED_VERSION}."
+case "$GOARCH" in
+  amd64|arm64) GO_TOOLCHAIN_PLATFORM="linux-${GOARCH}" ;;
+  *) fail "Unsupported Go toolchain architecture: $GOARCH" ;;
+esac
+GO_TOOLCHAIN_MODULE_VERSION="v0.0.1-go${GO_REQUIRED_VERSION}.${GO_TOOLCHAIN_PLATFORM}"
+GO_TOOLCHAIN_CACHE="$GOMODCACHE/golang.org/toolchain@${GO_TOOLCHAIN_MODULE_VERSION}"
+if [[ ! -f "$GO_TOOLCHAIN_CACHE/bin/go" || ! -f "$GO_TOOLCHAIN_CACHE/pkg/tool/linux_${GOARCH}/compile" ]]; then
+  log "Downloading the official Go ${GO_REQUIRED_VERSION} toolchain through the configured proxy chain..."
+  GO_BOOTSTRAP_DIR="$(mktemp -d /tmp/idont-node-go-bootstrap.XXXXXX)"
+  if ! (
+    cd "$GO_BOOTSTRAP_DIR"
+    env -u GOROOT GOTOOLCHAIN=local GO111MODULE=on "$GO_BOOTSTRAP_BIN" mod init example.com/idont-node-toolchain-bootstrap >/dev/null
+    downloaded=false
+    for attempt in 1 2 3; do
+      if env -u GOROOT GOTOOLCHAIN=local GO111MODULE=on "$GO_BOOTSTRAP_BIN" mod download "golang.org/toolchain@${GO_TOOLCHAIN_MODULE_VERSION}"; then
+        downloaded=true
+        break
+      fi
+      warn "Go toolchain download attempt $attempt/3 failed."
+      sleep 2
+    done
+    [[ "$downloaded" == true ]]
+  ); then
+    rm -rf -- "$GO_BOOTSTRAP_DIR"
+    fail "Could not download Go ${GO_REQUIRED_VERSION}. Check network access and the configured Go proxies."
+  fi
+  rm -rf -- "$GO_BOOTSTRAP_DIR"
+fi
+[[ -f "$GO_TOOLCHAIN_CACHE/bin/go" && -f "$GO_TOOLCHAIN_CACHE/pkg/tool/linux_${GOARCH}/compile" ]] || fail "The downloaded Go ${GO_REQUIRED_VERSION} toolchain is incomplete."
+
+# Go's module cache can live on a noexec mount or contain compiler files without
+# execute bits. Copy the toolchain to a system executable path, restore modes,
+# and test the compiler before using it. /opt is a fallback if /usr/local is noexec.
+GO_TOOLCHAIN_ROOT_NAME="go${GO_REQUIRED_VERSION}-linux-${GOARCH}"
+GO_TOOLCHAIN_ROOT=""
+for candidate in "/usr/local/lib/idont-node/toolchains/${GO_TOOLCHAIN_ROOT_NAME}" "/opt/idont-node/toolchains/${GO_TOOLCHAIN_ROOT_NAME}"; do
+  candidate_parent="$(dirname "$candidate")"
+  install -d -m 0755 "$candidate_parent" || continue
+  if [[ -L "$candidate" ]]; then
+    warn "Refusing symlinked Go toolchain path: $candidate"
+    continue
+  fi
+  if [[ -f "$candidate/bin/go" && -f "$candidate/pkg/tool/linux_${GOARCH}/compile" ]]; then
+    chmod 0755 "$candidate/bin/go" 2>/dev/null || true
+    [[ ! -f "$candidate/bin/gofmt" ]] || chmod 0755 "$candidate/bin/gofmt" 2>/dev/null || true
+    find "$candidate/pkg/tool/linux_${GOARCH}" -maxdepth 1 -type f -exec chmod 0755 {} + 2>/dev/null || true
+    if env -u GOROOT "$candidate/bin/go" tool compile -V=full >/dev/null 2>&1; then
+      GO_TOOLCHAIN_ROOT="$candidate"
+      break
+    fi
+  fi
+  GO_TOOLCHAIN_STAGE="$(mktemp -d "$candidate_parent/.idont-go-stage.XXXXXX")" || continue
+  cp -a "$GO_TOOLCHAIN_CACHE/." "$GO_TOOLCHAIN_STAGE/"
+  chmod 0755 "$GO_TOOLCHAIN_STAGE/bin/go"
+  [[ ! -f "$GO_TOOLCHAIN_STAGE/bin/gofmt" ]] || chmod 0755 "$GO_TOOLCHAIN_STAGE/bin/gofmt"
+  find "$GO_TOOLCHAIN_STAGE/pkg/tool/linux_${GOARCH}" -maxdepth 1 -type f -exec chmod 0755 {} +
+  if env -u GOROOT "$GO_TOOLCHAIN_STAGE/bin/go" tool compile -V=full >/dev/null 2>&1; then
+    if [[ -e "$candidate" ]]; then
+      mv "$candidate" "${candidate}.previous.$(date -u +%Y%m%d%H%M%S)"
+    fi
+    mv "$GO_TOOLCHAIN_STAGE" "$candidate"
+    GO_TOOLCHAIN_ROOT="$candidate"
+    break
+  fi
+  rm -rf -- "$GO_TOOLCHAIN_STAGE"
+done
+[[ -n "$GO_TOOLCHAIN_ROOT" ]] || {
+  MOUNT_INFO="$(findmnt -no TARGET,OPTIONS -T /usr/local/lib 2>/dev/null || true)"
+  fail "Go compiler is still not executable after permission repair. Check noexec mounts (for example: $MOUNT_INFO)."
+}
+export GOROOT="$GO_TOOLCHAIN_ROOT"
+export PATH="$GOROOT/bin:$PATH"
+export GOTOOLCHAIN=local
+GO_VERSION="$(go env GOVERSION)"
+[[ "$GO_VERSION" == "go${GO_REQUIRED_VERSION}" ]] || fail "Wrong Go toolchain selected: $GO_VERSION (required go${GO_REQUIRED_VERSION})."
+go tool compile -V=full >/dev/null || fail "Go compiler preflight failed; refusing to continue installation."
+log "Verified executable toolchain: $GO_VERSION ($GOROOT)"
+
+GO_MODULES_READY=false
+for attempt in 1 2 3; do
+  if go mod download; then GO_MODULES_READY=true; break; fi
+  warn "Go dependency download attempt $attempt/3 failed."
+  sleep 2
+done
+[[ "$GO_MODULES_READY" == true ]] || fail "Go dependency download failed after three attempts."
+
+# Compile before installing Xray/MTG, creating users, replacing source snapshots,
+# or changing the systemd unit. A compiler failure therefore leaves services alone.
+BUILD_STAGE_DIR="$(mktemp -d /var/tmp/idont-node-build.XXXXXX)"
+log "Prebuilding IDONT-NODE before making system changes..."
+(
+  cd "$SOURCE_DIR"
+  CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w -buildid=' -o "$BUILD_STAGE_DIR/pasarguard-node" ./cmd/node
+)
+[[ -s "$BUILD_STAGE_DIR/pasarguard-node" ]] || fail "Go build completed without producing the Node binary."
+chmod 0755 "$BUILD_STAGE_DIR/pasarguard-node"
+log "Node binary build preflight succeeded."
+
 if [[ "$UPDATE_MODE" != true ]]; then
   log "Installing Xray and checksum-pinned GeoIP/GeoSite assets..."
   XRAY_INSTALLER_URL="$(sed -nE 's/^XRAY_INSTALLER_URL[[:space:]]*\?=[[:space:]]*(.*)$/\1/p' "$SOURCE_DIR/Makefile" | head -n1)"
@@ -667,15 +786,15 @@ if [[ "$UPDATE_MODE" != true ]]; then
   log "Using pinned Xray release: $XRAY_TAG"
   case "$GOARCH" in amd64) XRAY_ARCH=64 ;; arm64) XRAY_ARCH=arm64-v8a ;; esac
   XRAY_INSTALLER="$(mktemp)"
-  trap 'rm -f "$XRAY_INSTALLER"' EXIT
   curl -fsSL --retry 3 --retry-delay 2 "$XRAY_INSTALLER_URL" -o "$XRAY_INSTALLER"
   bash "$XRAY_INSTALLER" --tag "$XRAY_TAG" --os linux --arch "$XRAY_ARCH"
   rm -f "$XRAY_INSTALLER"
-  GEOFILES_SUDO= GOTOOLCHAIN=auto make install_geofiles
+  XRAY_INSTALLER=""
+  GEOFILES_SUDO= make install_geofiles
   [[ -x /usr/local/bin/xray ]] || fail "Xray binary was not installed."
   [[ -s /usr/local/share/xray/geoip.dat && -s /usr/local/share/xray/geosite.dat ]] || fail "Xray GeoIP/GeoSite assets are missing."
   log "Installing MTG sidecar binary..."
-  GOTOOLCHAIN=auto GOBIN=/usr/local/bin go install github.com/9seconds/mtg/v2@v2.3.0
+  GOBIN=/usr/local/bin go install github.com/9seconds/mtg/v2@v2.3.0
   [[ -x /usr/local/bin/mtg ]] || fail "MTG installation failed."
 else
   log "Node update mode: keeping installed Xray, GeoIP/GeoSite, MTG and firewall policy unchanged."
@@ -780,13 +899,11 @@ fi
 RELEASE_ID="${VERSION}-$(date -u +%Y%m%d%H%M%S)"
 RELEASE_DIR="$APP_ROOT/releases/$RELEASE_ID"
 install -d -o root -g "$APP_GROUP" -m 0750 "$RELEASE_DIR" "$RELEASE_DIR/bin"
-log "Building Node from source..."
-(
-  cd "$SOURCE_DIR"
-  GOTOOLCHAIN=auto CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w -buildid=' -o "$RELEASE_DIR/bin/pasarguard-node" ./cmd/node
-)
-chmod 0755 "$RELEASE_DIR/bin/pasarguard-node"
+log "Installing the prebuilt and verified Node binary..."
+install -m 0755 -o root -g "$APP_GROUP" "$BUILD_STAGE_DIR/pasarguard-node" "$RELEASE_DIR/bin/pasarguard-node"
 chown -R root:"$APP_GROUP" "$RELEASE_DIR"
+rm -rf -- "$BUILD_STAGE_DIR"
+BUILD_STAGE_DIR=""
 
 
 set_env_value(){  local key="$1" value="$2" force="${3:-false}"
