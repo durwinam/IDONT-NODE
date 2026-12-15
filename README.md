@@ -105,7 +105,16 @@ sudo update itp-node
 sudo idont-node update
 ```
 
-The fleet command discovers instances from their managed `/opt/<name>/source` layout, matching `/etc/<name>/.env`, release symlink and systemd unit. It updates instances sequentially using the existing per-instance updater, which performs its own backup, rollback and health checks. A failed instance does not prevent later instances from being attempted. Docker containers are intentionally excluded; update those through their own Compose deployment after verifying the image and persistent mounts.
+The fleet command starts a detached transient systemd service, so closing the SSH session does not stop the update. It discovers instances from their managed `/opt/<name>/source` layout, matching `/etc/<name>/.env`, release symlink and the effective systemd unit path reported by systemd (not only units stored directly under `/etc/systemd/system`). It updates instances sequentially using the existing per-instance updater, which performs its own backup, rollback and health checks. A failed instance does not prevent later instances from being attempted.
+
+Check progress and follow the persistent log with:
+
+```bash
+sudo idont-node status
+sudo idont-node logs
+```
+
+Logs are written under `/var/log/idont-node/`, with `fleet-update-latest.log` pointing to the latest run. Docker containers are intentionally excluded; update those through their own Compose deployment after verifying the image and persistent mounts.
 
 The `update` command is installed by the Node installer. It validates the instance name and dispatches to that instance's root-owned source snapshot. Updates use an instance-specific lock and backup, preserve the instance's `.env`, API key, TLS material, persistent MTProto state, configured ports and firewall policy, then build and activate a new versioned Node release. The service and both configured listeners are health-checked. If activation or health checks fail, the updater restores that instance's previous release, environment and systemd unit. Other Node instances are not restarted by a Node-agent update.
 
