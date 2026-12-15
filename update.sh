@@ -24,6 +24,45 @@ if [[ "$EUID" -ne 0 ]]; then
   command -v sudo >/dev/null 2>&1 || fail "Root privileges required; run with sudo."
   exec sudo -E bash "$0" --name "$NODE_NAME" "${EXTRA_ARGS[@]}"
 fi
+# systemd-run starts with a minimal PATH; include the usual Go locations.
+export HOME="${HOME:-/root}"
+export PATH="$PATH:/usr/local/go/bin:/usr/local/bin:/snap/bin"
+for d in /usr/local/lib/idont-node/toolchains/*/bin /opt/idont-node/toolchains/*/bin; do [[ -x "$d/go" ]] && PATH="$PATH:$d"; done
+
+# Record the outcome for the Panel and remove the downloaded source on exit.
+DATA_ROOT="${NODE_DATA_DIR:-/var/lib/$NODE_NAME}"
+write_status(){
+  [[ -d "$DATA_ROOT" ]] || return 0
+  printf '{"state":"%s","time":%s}\n' "$1" "$(date +%s%N)" > "$DATA_ROOT/update-status.json" 2>/dev/null || return 0
+  chmod 0644 "$DATA_ROOT/update-status.json" 2>/dev/null || true
+}
+finish(){
+  local rc=$?
+  if (( rc == 0 )); then write_status success; else write_status failed; fi
+  [[ "$SCRIPT_DIR" != /tmp/idont-node-update.*/* ]] || rm -rf -- "$(dirname -- "$SCRIPT_DIR")"
+  [[ -z "${SYNC_TMP:-}" ]] || rm -rf -- "$SYNC_TMP"
+}
+trap finish EXIT
+write_status running
+
+# Always build from the latest main branch of the official repository.
+# IDONT_NODE_LOCAL_SOURCE=1 builds the extracted ZIP instead.
+if [[ "${IDONT_NODE_GITHUB_SYNCED:-0}" != 1 && "${IDONT_NODE_LOCAL_SOURCE:-0}" != 1 ]]; then
+  SYNC_TMP="$(mktemp -d /tmp/idont-node-update.XXXXXX)"
+  log "Downloading the latest source from github.com/durwinam/IDONT-NODE ..."
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 180 https://codeload.github.com/durwinam/IDONT-NODE/tar.gz/refs/heads/main -o "$SYNC_TMP/source.tar.gz" \
+    && tar -xzf "$SYNC_TMP/source.tar.gz" -C "$SYNC_TMP" || fail "GitHub download failed; nothing was changed."
+  SRC="$(find "$SYNC_TMP" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+  [[ -f "$SRC/install.sh" && -f "$SRC/update.sh" && -f "$SRC/go.mod" && -f "$SRC/controller/controller.go" && -s "$SRC/PASARGUARDPRO_NODE_RELEASE" ]] || fail "GitHub source is incomplete; nothing was changed."
+  NEW="$(tr -d '\r\n' < "$SRC/PASARGUARDPRO_NODE_RELEASE")"
+  CUR="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" 2>/dev/null || true)"
+  if [[ -n "$CUR" && "$CUR" != "$NEW" && "$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n1)" == "$CUR" ]]; then
+    fail "GitHub has $NEW but this source is $CUR. Push the newer source first, or run with IDONT_NODE_LOCAL_SOURCE=1."
+  fi
+  export IDONT_NODE_GITHUB_SYNCED=1
+  exec bash "$SRC/update.sh" --name "$NODE_NAME" "${EXTRA_ARGS[@]}"
+fi
+
 command -v flock >/dev/null 2>&1 || fail "flock is required."
 install -d -m 0755 /run/lock
 exec 9>"$LOCK_FILE"

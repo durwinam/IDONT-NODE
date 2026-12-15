@@ -63,6 +63,9 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 	router.Post("/mtproto/proxies/{id}/test", s.TestMTProto)
 	router.Put("/mtproto/proxies/{id}/enabled", s.SetMTProtoEnabled)
 	router.Delete("/mtproto/proxies/{id}", s.DeleteMTProto)
+	router.Get("/node/update/status", updateStatus)
+	inbounds := mtproto.NewInboundManager(cfg.GeneratedConfigPath, cfg.MTGExecutablePath)
+	registerInboundRoutes(router, inbounds)
 
 	server := &http.Server{
 		TLSConfig:         tlsConfig,
@@ -84,6 +87,12 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 		}
 		listeners = append(listeners, listener)
 	}
+	if err := inbounds.Start(); err != nil {
+		for _, opened := range listeners {
+			_ = opened.Close()
+		}
+		return nil, err
+	}
 	for _, listener := range listeners {
 		listener := listener
 		go func() {
@@ -93,7 +102,10 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 			}
 		}()
 	}
-	return server.Shutdown, nil
+	return func(ctx context.Context) error {
+		inbounds.Close()
+		return server.Shutdown(ctx)
+	}, nil
 }
 
 // Health implements the root endpoint used by pasarguard-node-bridge.check_connectivity.

@@ -14,7 +14,7 @@ VERSION=""
 if [[ -f "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" ]]; then
   VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE")"
 fi
-[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.1"
+[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.2"
 NODE_NAME="${NODE_INSTANCE_NAME:-itp-node}"
 APP_NAME="$NODE_NAME"
 APP_ROOT="${NODE_APP_ROOT:-/opt/$NODE_NAME}"
@@ -190,15 +190,13 @@ if [[ ! -f "$SOURCE_DIR/go.mod" || ! -f "$SOURCE_DIR/Makefile" || ! -d "$SOURCE_
   SOURCE_BOOTSTRAP_DIR="$(mktemp -d /tmp/idont-node-source.XXXXXX)"
   SOURCE_ARCHIVE="$SOURCE_BOOTSTRAP_DIR/source.tar.gz"
   log "Fetching the complete IDONT-NODE source tree from GitHub..."
-  if ! curl -fsSL --retry 2 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/tags/v${VERSION}.tar.gz" -o "$SOURCE_ARCHIVE"; then
-    warn "Release tag v${VERSION} is not available; falling back to the main branch archive."
-    curl -fsSL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/heads/main.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source from the release tag or main branch."
-  fi
+  curl -fsSL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/heads/main.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source from GitHub."
   tar -xzf "$SOURCE_ARCHIVE" -C "$SOURCE_BOOTSTRAP_DIR"
   SOURCE_DIR="$(find "$SOURCE_BOOTSTRAP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'IDONT-NODE-*' -print -quit)"
   [[ -n "$SOURCE_DIR" && -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -d "$SOURCE_DIR/cmd/node" ]] || fail "Downloaded archive does not contain a complete IDONT-NODE source tree."
   SOURCE_VERSION="$(tr -d '\r\n' < "$SOURCE_DIR/PASARGUARDPRO_NODE_RELEASE" 2>/dev/null || true)"
-  [[ "$SOURCE_VERSION" == "$VERSION" ]] || fail "Downloaded source version ${SOURCE_VERSION:-unknown} does not match installer version $VERSION. Refusing to install an unverified version."
+  [[ "$SOURCE_VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || fail "Downloaded source has no valid version marker."
+  VERSION="$SOURCE_VERSION"
 fi
 SOURCE_DIR="$(realpath "$SOURCE_DIR")"
 ENV_FILE="$CONFIG_DIR/.env"
@@ -1017,8 +1015,8 @@ KillSignal=SIGTERM
 UMask=0077
 LimitNOFILE=1048576
 TasksMax=4096
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
 # Sudo is restricted to the fixed updater launcher by ${SUDOERS_FILE}.
 # Keep setuid available so that narrowly scoped maintenance action can elevate.
 NoNewPrivileges=false
