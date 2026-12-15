@@ -943,6 +943,8 @@ exec /bin/bash "$SOURCE" --name "$NAME" "$@"
 UPDATE_DISPATCHER
 chmod 0755 /usr/local/bin/update
 chown root:root /usr/local/bin/update
+# Install the fleet-wide IDONT-NODE updater command.
+install -m 0755 -o root -g root "$SCRIPT_DIR/idont-node" /usr/local/bin/idont-node
 if command -v visudo >/dev/null 2>&1; then visudo -cf "$SUDOERS_FILE" >/dev/null || fail "Invalid Node maintenance sudoers rules."; fi
 CERT_DIR_REAL="$(realpath -m "$DATA_DIR/certs")"
 if [[ "$(realpath -m "$KEY_FILE")" == "$CERT_DIR_REAL"/* && "$(realpath -m "$CERT_FILE")" == "$CERT_DIR_REAL"/* ]]; then
