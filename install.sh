@@ -314,10 +314,11 @@ else
   command -v sudo >/dev/null 2>&1 || fail "sudo is required by the upstream Xray installer."
 fi
 
-# Apply conservative Linux TCP throughput tuning when the running kernel supports BBR.
-# This affects TCP transports (e.g. VLESS/VMess/Trojan over TCP); UDP congestion control
-# remains protocol-specific and is intentionally not changed here.
-if [[ "${IDONT_NODE_SKIP_BBR:-0}" != "1" ]] && command -v sysctl >/dev/null 2>&1; then
+# Apply conservative Linux TCP tuning only during a fresh installation.
+# An update must be isolated to this Node service: reloading every sysctl file with
+# "sysctl --system" can re-apply unrelated host/network settings and interrupt SSH.
+# Never touch host-wide networking settings in --update mode.
+if [[ "$UPDATE_MODE" != true && "${IDONT_NODE_SKIP_BBR:-0}" != "1" ]] && command -v sysctl >/dev/null 2>&1; then
   AVAILABLE_CC="$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || true)"
   if grep -qw bbr <<<"$AVAILABLE_CC"; then
     install -d -m 0755 /etc/sysctl.d
@@ -330,7 +331,9 @@ net.ipv4.tcp_congestion_control=bbr
 BBRCONF
       chmod 0644 "$BBR_CONFIG"
     fi
-    if sysctl --system >/dev/null 2>&1; then
+    # Apply only the two IDONT-NODE settings; do not reload unrelated sysctl files.
+    if sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1 \
+      && sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1; then
       log "Enabled Linux BBR + fq for supported TCP traffic."
     else
       warn "Could not apply BBR/fq sysctl settings; existing host networking settings were left in place."
