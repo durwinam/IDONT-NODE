@@ -1,9 +1,74 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-
 SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
-COMMAND="${1:-}"
 
+# Detached worker mode is handled before the public command dispatcher.
+if [[ "${1:-}" == "--worker" ]]; then
+  [[ "$#" -eq 1 ]] || { echo "Invalid worker invocation." >&2; exit 2; }
+  LOG_DIR="/var/log/idont-node"
+  install -d -o root -g root -m 0750 "$LOG_DIR"
+  STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  LOG_FILE="$LOG_DIR/fleet-update-$STAMP.log"
+  ln -sfn "$LOG_FILE" "$LOG_DIR/fleet-update-latest.log"
+  exec > >(tee -a "$LOG_FILE") 2>&1
+
+  log() { printf '[%s] [IDONT-NODE] %s\n' "$(date -u +%FT%TZ)" "$*"; }
+  fail() { log "FATAL: $*"; exit 1; }
+
+  command -v flock >/dev/null 2>&1 || fail "flock is required."
+  install -d -m 0755 /run/lock
+  exec 9>/run/lock/idont-node-all-update.lock
+  flock -n 9 || fail "Another IDONT-NODE fleet update is already running."
+
+  declare -a INSTANCES=()
+  shopt -s nullglob
+  for updater in /opt/*/source/update.sh; do
+    app_root="${updater%/source/update.sh}"
+    name="${app_root##*/}"
+    [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,29}$ ]] || continue
+    [[ -s "/etc/$name/.env" ]] || continue
+    [[ -L "$app_root/current" ]] || continue
+    [[ -x "$app_root/current/bin/pasarguard-node" ]] || continue
+
+    load_state="$(systemctl show "$name.service" -p LoadState --value 2>/dev/null || true)"
+    fragment_path="$(systemctl show "$name.service" -p FragmentPath --value 2>/dev/null || true)"
+    [[ "$load_state" == "loaded" && -n "$fragment_path" && -f "$fragment_path" ]] || continue
+    INSTANCES+=("$name")
+  done
+
+  if (("${#INSTANCES[@]}" == 0)); then
+    log "No managed IDONT-NODE native systemd instances were found."
+    log "Detection requires /opt/<name>/source/update.sh, /etc/<name>/.env,"
+    log "a valid current release symlink, and a loaded systemd unit."
+    log "Docker containers are intentionally excluded."
+    exit 0
+  fi
+
+  log "Found ${#INSTANCES[@]} native instance(s): ${INSTANCES[*]}"
+  log "Update log: $LOG_FILE"
+  SUCCEEDED=0
+  FAILED=0
+  for name in "${INSTANCES[@]}"; do
+    log "------------------------------------------------------------"
+    log "Updating instance: $name"
+    if /bin/bash "/opt/$name/source/update.sh" --name "$name"; then
+      SUCCEEDED=$((SUCCEEDED + 1))
+      log "SUCCESS: $name updated and passed its updater health check."
+    else
+      rc=$?
+      FAILED=$((FAILED + 1))
+      log "ERROR: $name failed with exit code $rc. Continuing."
+    fi
+  done
+
+  log "------------------------------------------------------------"
+  log "Fleet update finished: $SUCCEEDED succeeded, $FAILED failed, ${#INSTANCES[@]} total."
+  log "Log file: $LOG_FILE"
+  (( FAILED == 0 ))
+  exit $?
+fi
+
+COMMAND="${1:-}"
 usage() {
   cat <<'HELP'
 IDONT-NODE fleet manager
@@ -22,7 +87,6 @@ if [[ "$COMMAND" == "-h" || "$COMMAND" == "--help" || "$COMMAND" == "help" ]]; t
   usage
   exit 0
 fi
-
 if [[ "$EUID" -ne 0 ]]; then
   command -v sudo >/dev/null 2>&1 || { echo "Run as root." >&2; exit 1; }
   exec sudo -E "$SELF" "$@"
@@ -47,23 +111,12 @@ case "$COMMAND" in
     exec journalctl -u "$UNIT" -n 200 -f --no-pager
     ;;
   update) ;;
-  *)
-    usage >&2
-    exit 2
-    ;;
+  *) usage >&2; exit 2 ;;
 esac
-
-if [[ "${2:-}" == "--worker" ]]; then
-  echo "Internal worker mode must not be invoked with user arguments." >&2
-  exit 2
-fi
 [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }
-
 command -v systemd-run >/dev/null 2>&1 || { echo "systemd-run is required." >&2; exit 1; }
 command -v systemctl >/dev/null 2>&1 || { echo "systemctl is required." >&2; exit 1; }
 
-# The worker is launched as a transient systemd service. SSH disconnects therefore
-# cannot terminate an update that has already been queued.
 if systemctl is-active --quiet "$UNIT"; then
   echo "An IDONT-NODE fleet update is already running."
   echo "Follow progress with: sudo idont-node logs"
@@ -79,80 +132,3 @@ systemd-run --quiet --no-block --collect \
 echo "Fleet update started in the background."
 echo "Status: sudo idont-node status"
 echo "Logs:   sudo idont-node logs"
-exit 0
-
-# ---------------------------------------------------------------------------
-# Detached worker. systemd invokes this same file with the private --worker
-# argument; this branch is intentionally after the public command dispatcher.
-# ---------------------------------------------------------------------------
-#!/usr/bin/env bash
-set -Eeuo pipefail
-SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
-if [[ "${1:-}" != "--worker" || "$#" -ne 1 ]]; then
-  echo "Invalid worker invocation." >&2
-  exit 2
-fi
-
-LOG_DIR="/var/log/idont-node"
-install -d -o root -g root -m 0750 "$LOG_DIR"
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-LOG_FILE="$LOG_DIR/fleet-update-$STAMP.log"
-ln -sfn "$LOG_FILE" "$LOG_DIR/fleet-update-latest.log"
-exec > >(tee -a "$LOG_FILE") 2>&1
-
-log() { printf '[%s] [IDONT-NODE] %s\n' "$(date -u +%FT%TZ)" "$*"; }
-fail() { log "FATAL: $*"; exit 1; }
-
-command -v flock >/dev/null 2>&1 || fail "flock is required."
-install -d -m 0755 /run/lock
-exec 9>/run/lock/idont-node-all-update.lock
-flock -n 9 || fail "Another IDONT-NODE fleet update is already running."
-
-declare -a INSTANCES=()
-shopt -s nullglob
-for updater in /opt/*/source/update.sh; do
-  app_root="${updater%/source/update.sh}"
-  name="${app_root##*/}"
-  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,29}$ ]] || continue
-  [[ -s "/etc/$name/.env" ]] || continue
-  [[ -L "$app_root/current" ]] || continue
-  [[ -x "$app_root/current/bin/pasarguard-node" ]] || continue
-
-  # Ask systemd for the effective unit path instead of assuming every unit
-  # lives directly in /etc/systemd/system.
-  load_state="$(systemctl show "$name.service" -p LoadState --value 2>/dev/null || true)"
-  fragment_path="$(systemctl show "$name.service" -p FragmentPath --value 2>/dev/null || true)"
-  [[ "$load_state" == "loaded" && -n "$fragment_path" && -f "$fragment_path" ]] || continue
-
-  INSTANCES+=("$name")
-done
-
-if (("${#INSTANCES[@]}" == 0)); then
-  log "No managed IDONT-NODE native systemd instances were found."
-  log "Detection requires /opt/<name>/source/update.sh, /etc/<name>/.env,"
-  log "a valid current release symlink, and a loaded systemd unit."
-  log "Docker containers are intentionally excluded."
-  exit 0
-fi
-
-log "Found ${#INSTANCES[@]} native instance(s): ${INSTANCES[*]}"
-log "Update log: $LOG_FILE"
-SUCCEEDED=0
-FAILED=0
-for name in "${INSTANCES[@]}"; do
-  log "------------------------------------------------------------"
-  log "Updating instance: $name"
-  if /bin/bash "/opt/$name/source/update.sh" --name "$name"; then
-    SUCCEEDED=$((SUCCEEDED + 1))
-    log "SUCCESS: $name updated and passed its updater health check."
-  else
-    rc=$?
-    FAILED=$((FAILED + 1))
-    log "ERROR: $name failed with exit code $rc. Continuing."
-  fi
-done
-
-log "------------------------------------------------------------"
-log "Fleet update finished: $SUCCEEDED succeeded, $FAILED failed, ${#INSTANCES[@]} total."
-log "Log file: $LOG_FILE"
-(( FAILED == 0 ))
