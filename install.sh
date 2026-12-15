@@ -927,6 +927,7 @@ printf '%s\n' \
   "$APP_USER ALL=(root) NOPASSWD: $UPDATE_HELPER" \
   "$APP_USER ALL=(root) NOPASSWD: $CORE_HELPER" \
   "$APP_USER ALL=(root) NOPASSWD: $RESET_HELPER" \
+  "idontpanel ALL=(root) NOPASSWD: $UPDATE_HELPER" \
   > "$SUDOERS_FILE"
 chmod 0440 "$SUDOERS_FILE"
 # A single safe dispatcher supports: sudo update <instance-name>.
