@@ -1,12 +1,13 @@
-IDONT NODE 0.2.1
+IDONT NODE 0.2.3
 
 Independent Go Node service package. The established service name, installation paths, environment keys, API-key behavior, listeners and Panel integration identifiers are retained for in-place upgrade compatibility.
 
-The requested public release version is 0.2.1; the source baseline is the supplied 0.6.10-dev tree.
+Release 0.2.3 aligns release metadata and corrects executable file permissions for the installer/updater scripts. No Node runtime logic or Panel-facing contracts are intentionally changed.
 
-Bootstrap and listener fixes:
-- The documented one-line installer now uses the main branch bootstrap URL, avoiding the missing v0.2.1 raw-file tag.
-- If the matching v0.2.1 source archive is unavailable, install.sh falls back to the main archive only after checking that its PASARGUARDPRO_NODE_RELEASE matches 0.2.1.
-- NODE_LISTEN_ADDRESSES supports multiple comma-separated local interface IPs. gRPC, REST and the MTProto management API bind to each configured address.
-- Fresh installs default to loopback plus the VPS primary local source IP; existing NODE_HOST settings remain supported for upgrade compatibility.
-- The installer validates that specific bind IPs are assigned to local interfaces. WARP/WireGuard addresses can be included once their interface is up.
+Compatibility and preservation:
+- Existing service names, installation paths, persistent data directories and environment variable names are retained.
+- Existing API-key and TLS handling, gRPC/REST interfaces, MTProto management API, Xray and WireGuard integration are unchanged.
+- The update helper remains instance-scoped and retains its backup, health-check and rollback flow.
+- The updater source file is now stored with executable permissions so the installed helper's executable check can pass.
+
+The GitHub Actions release workflow builds platform archives using Go 1.27.3. Check the release workflow status before treating binary assets as verified.

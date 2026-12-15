@@ -14,7 +14,7 @@ VERSION=""
 if [[ -f "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" ]]; then
   VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE")"
 fi
-[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.2"
+[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.3"
 NODE_NAME="${NODE_INSTANCE_NAME:-itp-node}"
 APP_NAME="$NODE_NAME"
 APP_ROOT="${NODE_APP_ROOT:-/opt/$NODE_NAME}"

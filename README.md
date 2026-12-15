@@ -4,7 +4,7 @@
 
 IDONT-NODE is an independently maintained Node agent for connecting a compatible Panel to Xray and supported network backends. It retains the upstream Node foundation and adds the integrations and operational tooling described below.
 
-![Version](https://img.shields.io/badge/version-0.2.1-1687d9?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.2.3-1687d9?style=flat-square)
 ![License](https://img.shields.io/github/license/durwinam/IDONT-NODE?style=flat-square)
 
 ## Installation

@@ -1,5 +1,7 @@
-# IDONT NODE 0.2.1 — Release package
+# IDONT NODE 0.2.3 — Release package
 
-The complete supplied Node source tree (development baseline 0.6.10-dev) is retained and published as version 0.2.1. Only release-version metadata/public version reporting is normalized. Existing Go module path, systemd service identity, installation directories, environment variables, API key handling, gRPC/REST contracts and Xray/WireGuard behavior are deliberately preserved to avoid breaking existing installations and Panel integration.
+This release is based on the current IDONT-NODE main source tree. Version metadata and repository packaging are aligned to 0.2.3. No Node runtime logic, Go implementation, Panel integration contract, API/gRPC/REST behavior, API-key handling, TLS behavior, MTProto/Xray/WireGuard behavior, service identity, installation paths, environment variable names, ports, or persistent data formats are intentionally changed.
 
-ZIP integrity and Go formatting/test availability are checked separately; a full build requires Go 1.27.3 as specified by go.mod. No successful compile or live service integration is claimed unless explicitly reported by the build environment.
+Packaging correction: the Git executable mode for `update.sh` (and `install.sh`) is set to executable so the instance-scoped updater's executable-file check succeeds after source installation. The installer fallback version is aligned to 0.2.3.
+
+The release workflow builds platform binaries using Go 1.27.3. A successful build or live-service integration is not claimed until the GitHub Actions release workflow completes successfully.
