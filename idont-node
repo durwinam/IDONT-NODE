@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+COMMAND="${1:-}"
+if [[ "$COMMAND" == "-h" || "$COMMAND" == "--help" ]]; then
+  echo "Usage: sudo idont-node update"
+  echo "Update and restart every detected IDONT-NODE native systemd instance."
+  exit 0
+fi
+[[ "$COMMAND" == "update" && $# -eq 1 ]] || {
+  echo "Usage: sudo idont-node update" >&2
+  exit 2
+}
+if [[ "$EUID" -ne 0 ]]; then
+  command -v sudo >/dev/null 2>&1 || { echo "Run as root." >&2; exit 1; }
+  exec sudo -E "$0" update
+fi
+command -v flock >/dev/null 2>&1 || { echo "flock is required." >&2; exit 1; }
+install -d -m 0755 /run/lock
+exec 9>/run/lock/idont-node-all-update.lock
+flock -n 9 || { echo "Another IDONT-NODE fleet update is already running." >&2; exit 1; }
+
+log(){ printf '\033[1;34m[IDONT-NODE]\033[0m %s\n' "$*"; }
+declare -a INSTANCES=()
+shopt -s nullglob
+for updater in /opt/*/source/update.sh; do
+  app_root="${updater%/source/update.sh}"
+  name="${app_root##*/}"
+  [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,29}$ ]] || continue
+  [[ -f "/etc/$name/.env" ]] || continue
+  [[ -L "$app_root/current" ]] || continue
+  [[ -x "$app_root/current/bin/pasarguard-node" ]] || continue
+  [[ -f "/etc/systemd/system/$name.service" ]] || continue
+  [[ -f "$updater" ]] || continue
+  INSTANCES+=("$name")
+done
+
+if (("${#INSTANCES[@]}" == 0)); then
+  log "No managed IDONT-NODE native systemd instances were found."
+  log "Docker containers are intentionally not changed by this command."
+  exit 0
+fi
+
+log "Found ${#INSTANCES[@]} IDONT-NODE instance(s): ${INSTANCES[*]}"
+FAILED=0
+SUCCEEDED=0
+for name in "${INSTANCES[@]}"; do
+  log "============================================================"
+  log "Updating instance: $name"
+  if /bin/bash "/opt/$name/source/update.sh" --name "$name"; then
+    ((SUCCEEDED+=1))
+    log "Instance $name updated and health-checked successfully."
+  else
+    rc=$?
+    ((FAILED+=1))
+    log "ERROR: Instance $name update failed (exit $rc). Continuing with remaining instances."
+  fi
+done
+
+log "============================================================"
+log "Fleet update finished: $SUCCEEDED succeeded, $FAILED failed, ${#INSTANCES[@]} total."
+(( FAILED == 0 ))
