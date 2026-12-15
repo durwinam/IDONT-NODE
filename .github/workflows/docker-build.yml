@@ -3,9 +3,16 @@ name: Build and Push Docker Image (On Release)
 on:
   release:
     types: [created, published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version to publish (for example 0.2.3)"
+        required: true
+        default: "0.2.3"
 
 env:
-  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:${{ github.ref_name }}
+  IMAGE_VERSION: ${{ inputs.version || github.ref_name }}
+  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:${{ inputs.version || github.ref_name }}
   GHCR_IMAGE_LATEST: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:latest
 
 jobs:
