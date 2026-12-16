@@ -24,7 +24,7 @@ done
 command -v openssl >/dev/null || fail "openssl is required."
 ENV_FILE="/etc/$NODE_NAME/.env"
 [[ -s "$ENV_FILE" ]] || fail "Instance '$NODE_NAME' not found ($ENV_FILE). Use --name."
-env_val(){ grep -E "^$1\s*=" "$ENV_FILE" | tail -1 | sed -E 's/^[^=]*=\s*//; s/^"//; s/"\s*$//; s/\s+$//'; }
+env_val(){ grep -E "^$1\s*=" "$ENV_FILE" | tail -1 | sed -E 's/^[^=]*=\s*//; s/^"//; s/"\s*$//; s/\s+$//' || true; }
 CERT_FILE="$(env_val SSL_CERT_FILE)"; KEY_FILE="$(env_val SSL_KEY_FILE)"
 [[ -n "$CERT_FILE" ]] || CERT_FILE="/var/lib/$NODE_NAME/certs/ssl_cert.pem"
 [[ -n "$KEY_FILE"  ]] || KEY_FILE="/var/lib/$NODE_NAME/certs/ssl_key.pem"
@@ -58,7 +58,7 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
 mv -f "$KEY_FILE.new" "$KEY_FILE"; mv -f "$CERT_FILE.new" "$CERT_FILE"
 OWNER="$(stat -c '%U:%G' "$(dirname "$CERT_FILE")" 2>/dev/null || echo root:root)"
 chown "$OWNER" "$KEY_FILE" "$CERT_FILE" 2>/dev/null || true
-chmod 0600 "$KEY_FILE"; chmod 0644 "$CERT_FILE"
+chmod 0640 "$KEY_FILE"; chmod 0644 "$CERT_FILE"
 systemctl restart "$NODE_NAME" || fail "Certificate written but restarting '$NODE_NAME' failed. Check: journalctl -u $NODE_NAME -n 100"
 log "Node restarted. Certificate SANs now:"
 openssl x509 -in "$CERT_FILE" -noout -ext subjectAltName
