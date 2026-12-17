@@ -1,0 +1,12 @@
+IDONT NODE 0.4.0
+
+Release 0.4.0: live outbound ping, and optional Psiphon (--psiphon-config, --psiphon-country).
+Install and --update now also download psiphon-tunnel-core (x86_64) to /usr/local/bin automatically (best-effort, never blocks the node), so the panel's Psiphon outbound works without extra steps.
+
+Compatibility and preservation:
+- Existing service names, installation paths, persistent data directories and environment variable names are retained.
+- Existing API-key and TLS handling, gRPC/REST interfaces, MTProto management API, Xray and WireGuard integration are unchanged.
+- The update helper remains instance-scoped and retains its backup, health-check and rollback flow.
+- The updater source file is now stored with executable permissions so the installed helper's executable check can pass.
+
+The GitHub Actions release workflow builds platform archives using Go 1.27.3. Check the release workflow status before treating binary assets as verified.

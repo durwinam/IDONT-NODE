@@ -1,0 +1,17 @@
+.git
+.github
+.gitignore
+.gitattributes
+*.md
+!README.md
+*.zip
+.env
+*.env
+certs/
+generated/
+idont-node
+install.sh
+update.sh
+pasarguard-node*
+main
+tests/

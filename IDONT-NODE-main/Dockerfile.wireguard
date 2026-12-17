@@ -1,0 +1,29 @@
+FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine AS builder
+
+ARG TARGETOS
+ARG TARGETARCH
+ARG MTG_VERSION=v2.3.0
+
+RUN apk add --no-cache make curl bash unzip ca-certificates
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} make NAME=main build
+
+RUN mkdir -p /out && GOBIN=/out GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go install github.com/9seconds/mtg/v2@${MTG_VERSION}
+
+FROM alpine:3.22
+
+LABEL org.opencontainers.image.source="https://github.com/durwinam/IDONT-NODE"
+
+RUN apk add --no-cache ca-certificates wireguard-tools nftables iproute2
+
+WORKDIR /app
+COPY --from=builder /src/main /app/main
+COPY --from=builder /out/mtg /usr/local/bin/mtg
+
+ENTRYPOINT ["./main"]
