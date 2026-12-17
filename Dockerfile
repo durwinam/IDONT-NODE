@@ -21,7 +21,7 @@ RUN mkdir -p /out && GOBIN=/out GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLE
 
 FROM alpine:latest
 
-LABEL org.opencontainers.image.source="https://github.com/PasarGuard/node"
+LABEL org.opencontainers.image.source="https://github.com/durwinam/IDONT-NODE"
 
 RUN apk update && apk add --no-cache ca-certificates wireguard-tools nftables iproute2 procps
 
