@@ -111,6 +111,20 @@ func (m *InboundManager) Start() error {
 			log.Printf("[MTProto] damaged inbound state moved to %s: %v", backup, err)
 		}
 		for _, in := range list {
+			if in == nil || !idPattern.MatchString(in.ID) {
+				log.Printf("[MTProto] skipping saved inbound with invalid id")
+				continue
+			}
+			// Client ids are used in config file names as well.
+			clients := in.Clients[:0]
+			for _, c := range in.Clients {
+				if c != nil && idPattern.MatchString(c.ID) {
+					clients = append(clients, c)
+				} else {
+					log.Printf("[MTProto] skipping saved client with invalid id in inbound %s", in.ID)
+				}
+			}
+			in.Clients = clients
 			m.items[in.ID] = in
 		}
 	}
@@ -170,11 +184,29 @@ func (m *InboundManager) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(m.path+".tmp", data, 0o600); err != nil {
+	tmp := m.path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(m.path+".tmp", m.path); err != nil {
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
 		return err
+	}
+	if err := os.Rename(tmp, m.path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	// Persist the rename itself so a power loss cannot drop it.
+	if dir, derr := os.Open(filepath.Dir(m.path)); derr == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
 	}
 	m.dirty = false
 	return nil
@@ -592,7 +624,17 @@ func (m *InboundManager) Save(id string, p Inbound) (Inbound, error) {
 	}
 	m.items[p.ID] = &p
 	m.reconcileLocked()
-	return copyInbound(&p), m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		// Do not keep a state that was never persisted.
+		if old == nil {
+			delete(m.items, p.ID)
+		} else {
+			m.items[p.ID] = old
+		}
+		m.reconcileLocked()
+		return Inbound{}, err
+	}
+	return copyInbound(&p), nil
 }
 
 func (m *InboundManager) Delete(id string) error {

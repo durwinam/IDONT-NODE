@@ -50,8 +50,16 @@ write_status running
 if [[ "${IDONT_NODE_GITHUB_SYNCED:-0}" != 1 && "${IDONT_NODE_LOCAL_SOURCE:-0}" != 1 ]]; then
   SYNC_TMP="$(mktemp -d /tmp/idont-node-update.XXXXXX)"
   log "Downloading the latest source from github.com/durwinam/IDONT-NODE ..."
-  curl -fsSL --retry 3 --connect-timeout 10 --max-time 180 https://codeload.github.com/durwinam/IDONT-NODE/tar.gz/refs/heads/main -o "$SYNC_TMP/source.tar.gz" \
-    && tar -xzf "$SYNC_TMP/source.tar.gz" -C "$SYNC_TMP" || fail "GitHub download failed; nothing was changed."
+  # Optional supply-chain pinning: IDONT_NODE_REF=<tag|commit|refs/heads/x> selects what to
+  # build (default: main) and IDONT_NODE_SHA256 makes the download fail unless it matches.
+  SOURCE_REF="${IDONT_NODE_REF:-refs/heads/main}"
+  [[ "$SOURCE_REF" =~ ^[A-Za-z0-9._/-]+$ && "$SOURCE_REF" != *..* ]] || fail "Invalid IDONT_NODE_REF."
+  curl -fsSL --retry 3 --connect-timeout 10 --max-time 180 "https://codeload.github.com/durwinam/IDONT-NODE/tar.gz/$SOURCE_REF" -o "$SYNC_TMP/source.tar.gz" \
+    || fail "GitHub download failed; nothing was changed."
+  if [[ -n "${IDONT_NODE_SHA256:-}" ]]; then
+    [[ "$(sha256sum "$SYNC_TMP/source.tar.gz" | awk '{print $1}')" == "${IDONT_NODE_SHA256,,}" ]] || fail "Source archive SHA256 mismatch; nothing was changed."
+  fi
+  tar -xzf "$SYNC_TMP/source.tar.gz" -C "$SYNC_TMP" || fail "Source archive could not be extracted; nothing was changed."
   SRC="$(find "$SYNC_TMP" -mindepth 1 -maxdepth 1 -type d -print -quit)"
   [[ -f "$SRC/install.sh" && -f "$SRC/update.sh" && -f "$SRC/go.mod" && -f "$SRC/controller/controller.go" && -s "$SRC/PASARGUARDPRO_NODE_RELEASE" ]] || fail "GitHub source is incomplete; nothing was changed."
   NEW="$(tr -d '\r\n' < "$SRC/PASARGUARDPRO_NODE_RELEASE")"

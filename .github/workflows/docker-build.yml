@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version to publish (for example 0.2.3)"
+        description: "Release version to publish (for example 0.4.0)"
         required: true
-        default: "0.2.3"
+        default: "0.4.0"
 
 env:
   IMAGE_VERSION: ${{ inputs.version || github.ref_name }}

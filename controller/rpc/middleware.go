@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"log"
 	"strings"
@@ -36,7 +37,7 @@ func validateApiKey(ctx context.Context, s *Service) error {
 	switch {
 	case err != nil:
 		return status.Errorf(codes.InvalidArgument, "invalid api key format: must be a valid UUID")
-	case key != apiKey:
+	case subtle.ConstantTimeCompare(key[:], apiKey[:]) != 1:
 		return status.Errorf(codes.PermissionDenied, "api key mismatch")
 	}
 

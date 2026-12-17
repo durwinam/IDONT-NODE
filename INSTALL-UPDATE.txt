@@ -1,8 +1,7 @@
-IDONT NODE 0.2.3
+IDONT NODE 0.4.0
 
-Independent Go Node service package. The established service name, installation paths, environment keys, API-key behavior, listeners and Panel integration identifiers are retained for in-place upgrade compatibility.
-
-Release 0.2.3 aligns release metadata and corrects executable file permissions for the installer/updater scripts. No Node runtime logic or Panel-facing contracts are intentionally changed.
+Release 0.4.0: live outbound ping, and optional Psiphon (--psiphon-config, --psiphon-country).
+Install and --update now also download psiphon-tunnel-core (x86_64) to /usr/local/bin automatically (best-effort, never blocks the node), so the panel's Psiphon outbound works without extra steps.
 
 Compatibility and preservation:
 - Existing service names, installation paths, persistent data directories and environment variable names are retained.

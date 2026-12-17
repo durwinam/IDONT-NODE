@@ -20,11 +20,13 @@ import (
 	"github.com/pasarguard/node/pkg/sysstats"
 )
 
-const NodeVersion = "0.2.3"
+const NodeVersion = "0.4.0"
 
 // keepAliveGrace is added to the configured keep-alive so a panel whose
 // health interval equals keep_alive does not trip the watchdog on jitter.
-const keepAliveGrace = 5 * time.Second
+// New raises it to KEEP_ALIVE_GRACE_SECONDS (default 300 s) so a panel restart or
+// a short network outage does not take every config down with the core.
+var keepAliveGrace = 5 * time.Second
 
 // startTimeout bounds a core start, which does not follow the caller's
 // cancellation: the panel gives up on Start after its RPC timeout (10 s by
@@ -36,6 +38,13 @@ const startTimeout = 3 * time.Minute
 // from a repair Start. It runs under LockControl, so a hung core API must not
 // hold the lock for long.
 var heartbeatHealthTimeout = 3 * time.Second
+
+// A single slow or failed probe must not turn a heartbeat into a core restart,
+// which would drop every connection. A broken backend still fails both probes.
+var (
+	heartbeatHealthAttempts   = 2
+	heartbeatHealthRetryDelay = 500 * time.Millisecond
+)
 
 type Service interface {
 	Disconnect()
@@ -61,6 +70,9 @@ type Controller struct {
 
 func New(cfg *config.Config) *Controller {
 	_, cancel := context.WithCancel(context.Background())
+	if cfg != nil && cfg.KeepAliveGraceSeconds > 0 {
+		keepAliveGrace = time.Duration(cfg.KeepAliveGraceSeconds) * time.Second
+	}
 	return &Controller{
 		cfg:        cfg,
 		apiPort:    netutil.FindFreePort(),
@@ -231,9 +243,18 @@ func (c *Controller) StartOrAttach(ctx context.Context, data *common.Backend) er
 // follow the caller's cancellation, so an abandoned request does not restart a
 // healthy core.
 func backendHealthy(ctx context.Context, back backend.Backend) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heartbeatHealthTimeout)
-	defer cancel()
-	_, err := back.GetSysStats(ctx)
+	var err error
+	for attempt := 0; attempt < heartbeatHealthAttempts; attempt++ {
+		if attempt > 0 {
+			time.Sleep(heartbeatHealthRetryDelay)
+		}
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), heartbeatHealthTimeout)
+		_, err = back.GetSysStats(probeCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+	}
 	return err
 }
 
@@ -441,8 +462,11 @@ func (c *Controller) SystemStats(ctx context.Context) *common.SystemStatsRespons
 }
 
 func (c *Controller) BaseInfoResponse() *common.BaseInfoResponse {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	// Snapshot under the lock and query the backend outside it: a slow backend
+	// call must not block ApiKey()/NewRequest(), which share this mutex.
+	c.mu.RLock()
+	backendSnapshot := c.backend
+	c.mu.RUnlock()
 
 	response := &common.BaseInfoResponse{
 		Started:     false,
@@ -450,9 +474,9 @@ func (c *Controller) BaseInfoResponse() *common.BaseInfoResponse {
 		NodeVersion: NodeVersion,
 	}
 
-	if c.backend != nil {
-		response.Started = c.backend.Started()
-		response.CoreVersion = c.backend.Version()
+	if backendSnapshot != nil {
+		response.Started = backendSnapshot.Started()
+		response.CoreVersion = backendSnapshot.Version()
 	}
 
 	return response

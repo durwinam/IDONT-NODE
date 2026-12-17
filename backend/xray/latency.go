@@ -44,10 +44,24 @@ func (x *Xray) GetOutboundsLatency(ctx context.Context, request *common.LatencyR
 	if x.config != nil {
 		protocolByTag = x.config.outboundProtocolByTag()
 	}
+	var outbounds []map[string]any
+	var marshalErr error
+	if x.config != nil && x.cfg != nil {
+		var raw []byte
+		if raw, marshalErr = json.Marshal(x.config.OutboundConfigs); marshalErr == nil {
+			marshalErr = json.Unmarshal(raw, &outbounds)
+		}
+	}
 	x.mu.RUnlock()
 
 	if !started {
 		return nil, errors.New("xray not started")
+	}
+	if marshalErr != nil {
+		return nil, marshalErr
+	}
+	if len(outbounds) > 0 {
+		return probeOutbounds(ctx, x.cfg.XrayExecutablePath, outbounds, request.GetName(), probeDefaultTimeout)
 	}
 
 	client := &http.Client{Timeout: xrayObservatoryReadTimeout}

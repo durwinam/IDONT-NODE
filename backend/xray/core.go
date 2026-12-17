@@ -77,15 +77,20 @@ func (c *Core) GenerateConfigFile(config []byte) error {
 	}
 
 	// Ensure the directory exists
-	if err := os.MkdirAll(c.configPath, 0755); err != nil {
+	if err := os.MkdirAll(c.configPath, 0700); err != nil {
 		return fmt.Errorf("failed to create config directory: %v", err)
 	}
 
-	jsonFile, err := os.Create(filepath.Join(c.configPath, "xray.json"))
+	jsonFile, err := os.OpenFile(filepath.Join(c.configPath, "xray.json"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
 	defer jsonFile.Close()
+
+	// OpenFile's mode only applies to new files; tighten one left by an older release.
+	if err = jsonFile.Chmod(0600); err != nil {
+		return err
+	}
 
 	_, err = jsonFile.Write(prettyJSON.Bytes())
 	return err

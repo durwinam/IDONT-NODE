@@ -31,6 +31,9 @@ type Config struct {
 	StartupLogTailSize          int
 	StatsUpdateIntervalSeconds  int
 	StatsCleanupIntervalSeconds int
+	// KeepAliveGraceSeconds is how long past the panel keep-alive the node waits before it
+	// stops the core. A longer grace keeps configs up through panel restarts and network blips.
+	KeepAliveGraceSeconds int
 
 	// WireGuard host routing (Linux). See .env.example for semantics.
 	WGHostRouting        bool
@@ -62,6 +65,7 @@ func Load() (*Config, error) {
 		StartupLogTailSize:          GetEnvAsInt("STARTUP_LOG_TAIL_SIZE", 200),
 		StatsUpdateIntervalSeconds:  GetEnvAsInt("STATS_UPDATE_INTERVAL_SECONDS", 10),
 		StatsCleanupIntervalSeconds: GetEnvAsInt("STATS_CLEANUP_INTERVAL_SECONDS", 300),
+		KeepAliveGraceSeconds:       GetEnvAsInt("KEEP_ALIVE_GRACE_SECONDS", 300),
 
 		WGHostRouting:        GetEnvAsBool("PG_NODE_WG_HOST_ROUTING", true),
 		WGNATOutputInterface: GetEnv("PG_NODE_WG_NAT_OUTPUT_INTERFACE", ""),
@@ -71,6 +75,19 @@ func Load() (*Config, error) {
 		WGRouteOutInterface:  GetEnv("PG_NODE_WG_ROUTE_OUT_INTERFACE", ""),
 	}
 
+	// time.NewTicker panics on a non-positive duration, so reject bad intervals up front.
+	if cfg.StatsUpdateIntervalSeconds <= 0 {
+		log.Printf("[Warning] STATS_UPDATE_INTERVAL_SECONDS must be greater than 0, got %d. Falling back to 10.", cfg.StatsUpdateIntervalSeconds)
+		cfg.StatsUpdateIntervalSeconds = 10
+	}
+	if cfg.StatsCleanupIntervalSeconds <= 0 {
+		log.Printf("[Warning] STATS_CLEANUP_INTERVAL_SECONDS must be greater than 0, got %d. Falling back to 300.", cfg.StatsCleanupIntervalSeconds)
+		cfg.StatsCleanupIntervalSeconds = 300
+	}
+	if cfg.KeepAliveGraceSeconds <= 0 {
+		log.Printf("[Warning] KEEP_ALIVE_GRACE_SECONDS must be greater than 0, got %d. Falling back to 300.", cfg.KeepAliveGraceSeconds)
+		cfg.KeepAliveGraceSeconds = 300
+	}
 	if cfg.LogBufferSize <= 0 {
 		log.Printf("[Warning] LOG_BUFFER_SIZE must be greater than 0, got %d. Falling back to 1.", cfg.LogBufferSize)
 		cfg.LogBufferSize = 1

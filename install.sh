@@ -14,7 +14,7 @@ VERSION=""
 if [[ -f "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE" ]]; then
   VERSION="$(tr -d '\r\n' < "$SCRIPT_DIR/PASARGUARDPRO_NODE_RELEASE")"
 fi
-[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.2.3"
+[[ "$VERSION" =~ ^0\.[0-9]+\.[0-9]+(-dev)?$ ]] || VERSION="0.4.0"
 NODE_NAME="${NODE_INSTANCE_NAME:-itp-node}"
 APP_NAME="$NODE_NAME"
 APP_ROOT="${NODE_APP_ROOT:-/opt/$NODE_NAME}"
@@ -98,6 +98,8 @@ Usage: sudo bash install.sh [options]
   --self-signed                 Generate a self-signed TLS certificate (default)
   --san-entries ENTRIES        Additional certificate SAN entries (comma separated)
   --xray-tag TAG                Pin Xray release (default v26.10.21)
+  --psiphon-config <file>     Install Psiphon (local SOCKS 127.0.0.1:1080, x86_64)
+  --psiphon-country <CC>      Psiphon exit country
   --update             Build and activate a new Node release without changing Xray/MTG, TLS or firewall policy
   --yes                Non-interactive mode
   -h, --help           Show this help
@@ -130,6 +132,8 @@ while (($#)); do
     --san-entries) [[ $# -ge 2 ]] || fail "--san-entries requires a value"; SAN_ENTRIES="$2"; shift 2 ;;
     --xray-tag) [[ $# -ge 2 ]] || fail "--xray-tag requires a release tag"; XRAY_TAG="$2"; shift 2 ;;
     --update) UPDATE_MODE=true; shift ;;
+    --psiphon-config) [[ $# -ge 2 && -f "$2" ]] || fail "--psiphon-config requires a Psiphon JSON config file"; PSIPHON_CONFIG="$(realpath "$2")"; shift 2 ;;
+    --psiphon-country) [[ $# -ge 2 && "$2" =~ ^[A-Za-z]{2}$ ]] || fail "--psiphon-country requires a two-letter code"; PSIPHON_COUNTRY="$2"; shift 2 ;;
     --yes|-y) ASSUME_YES=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
@@ -194,7 +198,12 @@ if [[ ! -f "$SOURCE_DIR/go.mod" || ! -f "$SOURCE_DIR/Makefile" || ! -d "$SOURCE_
   SOURCE_BOOTSTRAP_DIR="$(mktemp -d /tmp/idont-node-source.XXXXXX)"
   SOURCE_ARCHIVE="$SOURCE_BOOTSTRAP_DIR/source.tar.gz"
   log "Fetching the complete IDONT-NODE source tree from GitHub..."
-  curl -fsSL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/refs/heads/main.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source from GitHub."
+  SOURCE_REF="${IDONT_NODE_REF:-refs/heads/main}"
+  [[ "$SOURCE_REF" =~ ^[A-Za-z0-9._/-]+$ && "$SOURCE_REF" != *..* ]] || fail "Invalid IDONT_NODE_REF."
+  curl -fsSL --retry 3 --retry-delay 2 "https://github.com/durwinam/IDONT-NODE/archive/$SOURCE_REF.tar.gz" -o "$SOURCE_ARCHIVE" || fail "Could not download IDONT-NODE source from GitHub."
+  if [[ -n "${IDONT_NODE_SHA256:-}" ]]; then
+    [[ "$(sha256sum "$SOURCE_ARCHIVE" | awk '{print $1}')" == "${IDONT_NODE_SHA256,,}" ]] || fail "Source archive SHA256 mismatch."
+  fi
   tar -xzf "$SOURCE_ARCHIVE" -C "$SOURCE_BOOTSTRAP_DIR"
   SOURCE_DIR="$(find "$SOURCE_BOOTSTRAP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'IDONT-NODE-*' -print -quit)"
   [[ -n "$SOURCE_DIR" && -f "$SOURCE_DIR/go.mod" && -f "$SOURCE_DIR/Makefile" && -d "$SOURCE_DIR/cmd/node" ]] || fail "Downloaded archive does not contain a complete IDONT-NODE source tree."
@@ -345,6 +354,51 @@ BBRCONF
   else
     warn "This kernel does not advertise BBR; leaving congestion control unchanged."
   fi
+fi
+
+# Larger socket buffers and safer TCP defaults for high-latency / lossy links and for
+# UDP-based transports (QUIC, Hysteria, WireGuard). Fresh install only, own file, applied
+# with "sysctl -p <file>" so no unrelated sysctl file is reloaded. Opt out with
+# IDONT_NODE_SKIP_TUNING=1. Remove /etc/sysctl.d/99-idont-node-buffers.conf to revert.
+if [[ "$UPDATE_MODE" != true && "${IDONT_NODE_SKIP_TUNING:-0}" != "1" ]] && command -v sysctl >/dev/null 2>&1; then
+  TUNING_CONFIG=/etc/sysctl.d/99-idont-node-buffers.conf
+  if [[ ! -e "$TUNING_CONFIG" ]]; then
+    install -d -m 0755 /etc/sysctl.d
+    cat > "$TUNING_CONFIG" <<'TUNINGCONF'
+# IDONT-NODE: socket buffer / TCP tuning. Safe to delete.
+net.core.rmem_max=33554432
+net.core.wmem_max=33554432
+net.core.rmem_default=1048576
+net.core.wmem_default=1048576
+net.ipv4.tcp_rmem=4096 131072 33554432
+net.ipv4.tcp_wmem=4096 65536 33554432
+net.ipv4.udp_rmem_min=16384
+net.ipv4.udp_wmem_min=16384
+net.core.netdev_max_backlog=16384
+net.core.somaxconn=8192
+net.ipv4.tcp_max_syn_backlog=8192
+net.ipv4.tcp_slow_start_after_idle=0
+net.ipv4.tcp_mtu_probing=1
+net.ipv4.tcp_fastopen=3
+net.ipv4.tcp_notsent_lowat=131072
+net.ipv4.tcp_fin_timeout=15
+net.ipv4.tcp_tw_reuse=1
+net.ipv4.ip_local_port_range=10240 65535
+net.netfilter.nf_conntrack_max=524288
+fs.file-max=2097152
+TUNINGCONF
+    chmod 0644 "$TUNING_CONFIG"
+  fi
+  if sysctl -q -p "$TUNING_CONFIG" >/dev/null 2>&1; then
+    log "Applied socket buffer / TCP tuning from $TUNING_CONFIG."
+  else
+    warn "Some socket tuning keys are unsupported by this kernel and were skipped."
+  fi
+fi
+
+# Extra connection/UDP tuning (fresh install only; own file, opt out with IDONT_NODE_SKIP_TUNING=1).
+if [[ "$UPDATE_MODE" != true && "${IDONT_NODE_SKIP_TUNING:-0}" != "1" && -f "$(dirname "$0")/scripts/speed-tune.sh" ]]; then
+  bash "$(dirname "$0")/scripts/speed-tune.sh" >/dev/null 2>&1 && log "Applied extra speed tuning." || warn "Extra speed tuning skipped."
 fi
 
 if [[ -z "$PUBLIC_ADDRESS" ]]; then
@@ -1074,6 +1128,31 @@ done
 if [[ "$NODE_HEALTHY" != true ]]; then
   journalctl -u "${APP_NAME}.service" -n 100 --no-pager || true
   fail "Node failed its systemd/listening-port health check. Inspect: journalctl -u ${APP_NAME} -n 200"
+fi
+
+# Psiphon engine for the panel's Psiphon outbound (install and --update). Best-effort:
+# a failure never affects the node, and an already installed binary is kept.
+PSIPHON_BIN=/usr/local/bin/psiphon-tunnel-core
+if [[ "$(uname -m)" == x86_64 ]]; then
+  log "Fetching psiphon-tunnel-core (used by the panel's Psiphon outbound)"
+  if curl -fL --retry 3 --connect-timeout 10 --max-time 300 -o "${PSIPHON_BIN}.new" \
+      https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/master/linux/psiphon-tunnel-core-x86_64 \
+    && [[ -s "${PSIPHON_BIN}.new" ]] && [[ "$(head -c4 "${PSIPHON_BIN}.new" | od -An -tx1 | tr -d ' \n')" == 7f454c46 ]]; then
+    install -m 0755 -o root -g root "${PSIPHON_BIN}.new" "$PSIPHON_BIN"
+    rm -f "${PSIPHON_BIN}.new"
+  else
+    rm -f "${PSIPHON_BIN}.new"
+    warn "Could not download psiphon-tunnel-core; Psiphon from the panel will be unavailable until the next install/update."
+  fi
+else
+  warn "Psiphon binary is only provided for x86_64; skipping."
+fi
+
+if [[ -n "${PSIPHON_CONFIG:-}" ]]; then
+  command -v python3 >/dev/null || fail "Psiphon setup needs python3."
+  log "Installing Psiphon (local SOCKS on 127.0.0.1:1080)"
+  bash "$SOURCE_DIR/scripts/psiphon.sh" "$PSIPHON_CONFIG" "${PSIPHON_COUNTRY:-}" 1080 \
+    || warn "Psiphon setup failed; the node itself is installed. Re-run with --psiphon-config."
 fi
 
 cat <<RESULT

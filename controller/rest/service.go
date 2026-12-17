@@ -38,10 +38,10 @@ func (s *Service) setRouter() {
 	router := chi.NewRouter()
 
 	// Api Handlers
+	router.Use(middleware.Recoverer)
 	router.Use(LogRequest)
 	router.Use(s.validateApiKey)
 	router.Use(s.trackRequest)
-	router.Use(middleware.Recoverer)
 
 	router.Post("/start", s.Start)
 	router.Get("/info", s.Base)

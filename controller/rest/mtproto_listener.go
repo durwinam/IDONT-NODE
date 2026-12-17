@@ -14,9 +14,11 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
 	"github.com/pasarguard/node/config"
 	"github.com/pasarguard/node/controller/mtproto"
@@ -47,6 +49,7 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 		return nil, errors.New("at least one MTProto management listen address is required")
 	}
 	router := chi.NewRouter()
+	router.Use(chimw.Recoverer)
 	router.Use(LogRequest)
 	router.Use(managementAPIKeyMiddleware(cfg.ApiKey))
 	s := &Service{MTProto: manager}
@@ -56,6 +59,10 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 	router.Post("/node/core_update", s.UpdateCore)
 	router.Post("/node/geofiles", s.UpdateGeoFiles)
 	router.Post("/node/hard_reset", s.HardReset)
+	router.Post("/outbounds/warp", s.CreateWarpOutbound)
+	router.Post("/outbounds/nord", s.CreateNordOutbound)
+	router.Post("/outbounds/psiphon", s.StartPsiphon)
+	router.Delete("/outbounds/psiphon", s.StopPsiphon)
 	router.Get("/mtproto/proxies", s.ListMTProto)
 	router.Post("/mtproto/proxies", s.CreateMTProto)
 	router.Put("/mtproto/proxies/{id}", s.UpdateMTProto)
@@ -114,13 +121,29 @@ func (s *Service) Health(w http.ResponseWriter, _ *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "idont-node-management-api"})
 }
 
+// maintenanceTimeout bounds a helper run: the helpers only schedule a systemd
+// unit and return, so a helper that hangs is broken and must not pin a request.
+const maintenanceTimeout = 60 * time.Second
+
+// maintenanceMu admits one maintenance request at a time, so repeated calls
+// cannot queue up restarts or updates (the helper unit names are per-second).
+var maintenanceMu sync.Mutex
+
 func runMaintenanceHelper(w http.ResponseWriter, helper string, payload []byte) {
+	if !maintenanceMu.TryLock() {
+		http.Error(w, "Another Node maintenance request is in progress", http.StatusConflict)
+		return
+	}
+	defer maintenanceMu.Unlock()
+
 	sudo, err := exec.LookPath("sudo")
 	if err != nil {
 		http.Error(w, "Node maintenance helper is unavailable: sudo was not found", http.StatusServiceUnavailable)
 		return
 	}
-	cmd := exec.Command(sudo, "-n", helper)
+	ctx, cancel := context.WithTimeout(context.Background(), maintenanceTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sudo, "-n", helper)
 	if len(payload) > 0 {
 		cmd.Stdin = bytes.NewReader(payload)
 	}
