@@ -1,48 +1,58 @@
-name: Build and Push Docker Image (All Branches)
+name: Build and Push Docker Image (Manual)
 
 on:
   workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Image tag"
+        required: true
+        default: "dev"
 
-env:
-  REGISTRY: ghcr.io
-  IMAGE: pasarguard/${{ github.event.repository.name }}:${{ github.ref_name }}
-  GHCR_IMAGE: ghcr.io/pasarguard/${{ github.event.repository.name }}:${{ github.ref_name }}
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@v4.7.0
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4.7.0
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-  
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: Compute image tag
+        id: image
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY##*/}"
+          repo="${repo,,}"
+          tag="${INPUT_TAG:-dev}"
+          tag="${tag,,}"
+          echo "image=ghcr.io/$owner/$repo:$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push multi-arch Docker image
-        uses: docker/build-push-action@v7
+      - name: Build and push image
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{env.GHCR_IMAGE}}
-            ${{env.IMAGE}}
+          tags: ${{ steps.image.outputs.image }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

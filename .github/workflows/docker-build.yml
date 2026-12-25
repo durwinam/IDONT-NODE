@@ -1,63 +1,67 @@
-name: Build and Push Docker Image (On Release)
+name: Build and Push Docker Image
 
 on:
   release:
-    types: [created, published]
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version to publish (for example 0.4.0)"
+        description: "Image tag (for example 0.4.2)"
         required: true
-        default: "0.4.0"
+        default: "0.4.2"
 
-env:
-  IMAGE_VERSION: ${{ inputs.version || github.ref_name }}
-  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:${{ inputs.version || github.ref_name }}
-  GHCR_IMAGE_LATEST: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}:latest
+permissions:
+  contents: read
+  packages: write
 
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4.7.0
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute lowercase image names
-        id: img
+      - name: Compute image tags
+        id: image
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          # Docker repository names must be lowercase; the repo is called IDONT-NODE.
-          base="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${GITHUB_REPOSITORY#*/}"
-          base="${base,,}"
-          ver="${{ inputs.version || github.ref_name }}"
-          echo "versioned=${base}:${ver,,}" >> "$GITHUB_OUTPUT"
-          echo "latest=${base}:latest" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY##*/}"
+          repo="${repo,,}"
+          version="${INPUT_VERSION:-$REF_NAME}"
+          version="${version#v}"
+          echo "versioned=ghcr.io/$owner/$repo:$version" >> "$GITHUB_OUTPUT"
+          echo "latest=ghcr.io/$owner/$repo:latest" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
+      - name: Build and push image
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ${{ steps.img.outputs.versioned }}
-            ${{ steps.img.outputs.latest }}
+            ${{ steps.image.outputs.versioned }}
+            ${{ steps.image.outputs.latest }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

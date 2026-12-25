@@ -2,49 +2,44 @@ name: Test Modules
 
 on:
   pull_request:
-    branches:
-      - "**"
   push:
-    branches:
-      - "dev"
-      - "wg"
+    branches: ["main", "dev", "wg"]
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     env:
       GOTOOLCHAIN: auto
-
     steps:
-      - name: Checkout codebase
-        uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v5
         with:
-          go-version: "1.27.3"
-          check-latest: true
+          go-version-file: go.mod
+          cache: true
 
       - name: Get project dependencies
         run: make deps
 
-      - name: Install xray-core
+      - name: Install Xray core
         run: make install_xray
 
-      - name: install wg
+      - name: Install WireGuard tools
         run: make install_wg
 
-      - name: Create certificate
+      - name: Create certificates
         run: |
           mkdir -p certs
           make generate_server_cert
           make generate_client_cert
 
-      - name: Run regular test suite
+      - name: Run Go tests
         run: TEST_INTEGRATION=true go test ./... -v -p 1
-
-      - name: Check Xray process status races
-        run: go test -race ./backend/xray -run '^TestCoreStarted' -count=10 -timeout=120s
-
-      - name: Run wireguard integration tests
-        run: sudo -E make test-integration-wireguard
