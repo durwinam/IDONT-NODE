@@ -101,14 +101,8 @@ jobs:
       GOARM: ${{ matrix.goarm }}
       CGO_ENABLED: 0
     steps:
-      - name: Download source archive (avoid Git checkout SHA-format failure)
-        env:
-          SOURCE_REF: ${{ github.sha }}
-        run: |
-          curl --fail --location --retry 3 \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${SOURCE_REF}" \
-            --output "$RUNNER_TEMP/source.tar.gz"
-          tar -xzf "$RUNNER_TEMP/source.tar.gz" --strip-components=1 -C "$GITHUB_WORKSPACE"
+      - name: Checkout codebase
+        uses: actions/checkout@v7
 
       - name: Show workflow information
         run: |

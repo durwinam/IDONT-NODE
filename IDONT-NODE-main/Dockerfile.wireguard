@@ -4,11 +4,11 @@ ARG TARGETOS
 ARG TARGETARCH
 ARG MTG_VERSION=v2.3.0
 
-RUN apk add --no-cache make curl bash unzip ca-certificates
+RUN apk update && apk add --no-cache make
 
 WORKDIR /src
 
-COPY go.mod go.sum ./
+COPY go* .
 RUN go mod download
 
 COPY . .
@@ -16,14 +16,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} make NAME=main build
 
 RUN mkdir -p /out && GOBIN=/out GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go install github.com/9seconds/mtg/v2@${MTG_VERSION}
 
-FROM alpine:3.22
+FROM alpine:latest
 
-LABEL org.opencontainers.image.source="https://github.com/durwinam/IDONT-NODE"
+LABEL org.opencontainers.image.source="https://github.com/PasarGuard/node"
 
-RUN apk add --no-cache ca-certificates wireguard-tools nftables iproute2
+RUN apk update && apk add --no-cache ca-certificates wireguard-tools nftables iproute2
 
 WORKDIR /app
-COPY --from=builder /src/main /app/main
+COPY --from=builder /src /app
 COPY --from=builder /out/mtg /usr/local/bin/mtg
 
 ENTRYPOINT ["./main"]

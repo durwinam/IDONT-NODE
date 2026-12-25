@@ -73,6 +73,9 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 	router.Get("/node/update/status", updateStatus)
 	inbounds := mtproto.NewInboundManager(cfg.GeneratedConfigPath, cfg.MTGExecutablePath)
 	registerInboundRoutes(router, inbounds)
+	inbounds.SetTelemtBinary(cfg.TelemtExecutablePath)
+	tunnels := mtproto.NewTunnelManager(cfg.GeneratedConfigPath, cfg.RatholeExecutablePath)
+	registerTunnelRoutes(router, tunnels)
 
 	server := &http.Server{
 		TLSConfig:         tlsConfig,
@@ -100,6 +103,17 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 		}
 		return nil, err
 	}
+	go func() { // may download binaries: never delay Node startup
+		if err := tunnels.Start(); err != nil {
+			log.Printf("MTProto tunnels restore failed (tunnels stay stopped): %v", err)
+		}
+		if err := tunnels.Prefetch(); err != nil {
+			log.Printf("rathole prefetch failed (will retry on first use): %v", err)
+		}
+		if err := inbounds.EnsureTelemt(); err != nil {
+			log.Printf("telemt prefetch failed (will retry on first use): %v", err)
+		}
+	}()
 	for _, listener := range listeners {
 		listener := listener
 		go func() {
@@ -111,6 +125,7 @@ func StartMTProtoManagementListeners(tlsConfig *tls.Config, addresses []string, 
 	}
 	return func(ctx context.Context) error {
 		inbounds.Close()
+		tunnels.Close()
 		return server.Shutdown(ctx)
 	}, nil
 }

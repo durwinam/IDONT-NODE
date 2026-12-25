@@ -27,6 +27,8 @@ type Config struct {
 	Debug                       bool
 	GeneratedConfigPath         string
 	MTGExecutablePath           string
+	RatholeExecutablePath       string
+	TelemtExecutablePath        string
 	LogBufferSize               int
 	StartupLogTailSize          int
 	StatsUpdateIntervalSeconds  int
@@ -59,6 +61,8 @@ func Load() (*Config, error) {
 		SslKeyFile:                  GetEnv("SSL_KEY_FILE", "/var/lib/itp-node/certs/ssl_key.pem"),
 		GeneratedConfigPath:         GetEnv("GENERATED_CONFIG_PATH", "/var/lib/itp-node/generated/"),
 		MTGExecutablePath:           GetEnv("MTG_EXECUTABLE_PATH", "/usr/local/bin/mtg"),
+		RatholeExecutablePath:       GetEnv("RATHOLE_EXECUTABLE_PATH", "/usr/local/bin/rathole"),
+		TelemtExecutablePath:        GetEnv("TELEMT_EXECUTABLE_PATH", "/usr/local/bin/telemt"),
 		ServiceProtocol:             GetEnv("SERVICE_PROTOCOL", "grpc"),
 		Debug:                       GetEnvAsBool("DEBUG", false),
 		LogBufferSize:               GetEnvAsInt("LOG_BUFFER_SIZE", 10000),

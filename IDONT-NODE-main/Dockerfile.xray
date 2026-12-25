@@ -6,11 +6,11 @@ ARG MTG_VERSION=v2.3.0
 # Empty resolves the newest Xray release including pre-releases (the WireGuard UserManager API ships only in pre-releases); set --build-arg XRAY_TAG=vX.Y.Z to pin
 ARG XRAY_TAG=
 
-RUN apk add --no-cache make curl bash unzip ca-certificates
+RUN apk update && apk add --no-cache make
 
 WORKDIR /src
 
-COPY go.mod go.sum ./
+COPY go* .
 RUN go mod download
 
 COPY . .
@@ -20,11 +20,11 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} XRAY_TAG=${XRAY_TAG} make install_xray
 
 RUN mkdir -p /out && GOBIN=/out GOOS=${TARGETOS} GOARCH=${TARGETARCH} CGO_ENABLED=0 go install github.com/9seconds/mtg/v2@${MTG_VERSION}
 
-FROM alpine:3.22
+FROM alpine:latest
 
 RUN apk add --no-cache ca-certificates
 
-LABEL org.opencontainers.image.source="https://github.com/durwinam/IDONT-NODE"
+LABEL org.opencontainers.image.source="https://github.com/PasarGuard/node"
 
 WORKDIR /app
 COPY --from=builder /src/main /app/main

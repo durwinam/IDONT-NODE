@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/pasarguard/node/controller/mtproto"
@@ -17,6 +18,7 @@ type inboundRequest struct {
 	Port       int    `json:"port"`
 	Domain     string `json:"domain"`
 	Enabled    bool   `json:"enabled"`
+	AdTag      *string `json:"ad_tag"`
 }
 
 type inboundClientRequest struct {
@@ -52,7 +54,16 @@ func registerInboundRoutes(r chi.Router, m *mtproto.InboundManager) {
 	save := func(w http.ResponseWriter, r *http.Request) {
 		var b inboundRequest
 		if decodeJSON(w, r, &b) {
-			out, err := m.Save(chi.URLParam(r, "id"), mtproto.Inbound{Name: b.Name, ListenHost: b.ListenHost, PublicHost: b.PublicHost, Port: b.Port, Domain: b.Domain, Enabled: b.Enabled})
+			in := mtproto.Inbound{Name: b.Name, ListenHost: b.ListenHost, PublicHost: b.PublicHost, Port: b.Port, Domain: b.Domain, Enabled: b.Enabled}
+			if b.AdTag == nil {
+				in.KeepAdTag = true
+			} else if in.AdTag = *b.AdTag; strings.TrimSpace(in.AdTag) != "" {
+				if err := m.EnsureTelemt(); err != nil { // fail early: nothing is saved when telemt cannot be installed
+					reply(w, mtproto.Inbound{}, err)
+					return
+				}
+			}
+			out, err := m.Save(chi.URLParam(r, "id"), in)
 			reply(w, out, err)
 		}
 	}

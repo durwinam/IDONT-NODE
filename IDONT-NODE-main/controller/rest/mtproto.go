@@ -54,7 +54,7 @@ func writeMTProtoError(w http.ResponseWriter, err error) {
 	case errors.Is(err, os.ErrNotExist):
 		http.Error(w, "MTProto proxy not found", http.StatusNotFound)
 	case errors.As(err, &execErr):
-		http.Error(w, "mtg executable is unavailable on this Node", http.StatusServiceUnavailable)
+		http.Error(w, "a required executable (mtg or rathole) is unavailable on this Node", http.StatusServiceUnavailable)
 	case strings.Contains(err.Error(), "cannot bind"):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case strings.Contains(err.Error(), "already exists"):
