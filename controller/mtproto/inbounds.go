@@ -50,6 +50,8 @@ type Inbound struct {
 	Domain     string    `json:"domain"`
 	Enabled    bool      `json:"enabled"`
 	Clients    []*Client `json:"clients"`
+	AdTag      string    `json:"ad_tag,omitempty"` // sponsor channel promotion tag (32 hex), served by telemt
+	KeepAdTag  bool      `json:"-"`                // set by the API when the request did not mention ad_tag
 }
 
 type ClientStats struct {
@@ -65,6 +67,7 @@ type ClientStats struct {
 type backend struct {
 	addr   string
 	secret string
+	adTag  string
 	cancel context.CancelFunc
 }
 
@@ -72,6 +75,8 @@ type InboundManager struct {
 	mu        sync.Mutex
 	path      string
 	binary    string
+	telemtBinary string
+	telemtMu     sync.Mutex
 	items     map[string]*Inbound
 	listeners map[string]net.Listener
 	backends  map[string]*backend
@@ -278,11 +283,11 @@ func (m *InboundManager) reconcileLocked() {
 			}
 			if in.Enabled && active(c, now) {
 				wanted[c.ID] = true
-				if b := m.backends[c.ID]; b != nil && b.secret != c.Secret {
+				if b := m.backends[c.ID]; b != nil && (b.secret != c.Secret || b.adTag != in.AdTag) {
 					m.stopBackendLocked(c.ID)
 				}
 				if m.backends[c.ID] == nil && now.After(m.retryAt[c.ID]) {
-					if err := m.startBackendLocked(c); err != nil {
+					if err := m.startBackendLocked(c, in.AdTag); err != nil {
 						m.retryAt[c.ID] = now.Add(10 * time.Second)
 						log.Printf("[MTProto] client %s: %v", c.ID, err)
 					}
@@ -359,7 +364,7 @@ func (m *InboundManager) configFile(id string) string {
 	return filepath.Join(filepath.Dir(m.path), "inbound-"+id+".toml")
 }
 
-func (m *InboundManager) startBackendLocked(c *Client) error {
+func (m *InboundManager) startBackendLocked(c *Client, adTag string) error {
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -370,17 +375,28 @@ func (m *InboundManager) startBackendLocked(c *Client) error {
 		return err
 	}
 	cfg := fmt.Sprintf("secret = %q\nbind-to = %q\n", c.Secret, addr)
+	bin, args := m.binary, []string{"run", m.configFile(c.ID)}
+	if adTag != "" {
+		// Proxies with a sponsor tag run on telemt; if it is unavailable fall back to mtg so the proxy stays up.
+		if tbin := m.telemtExisting(); tbin == "" {
+			log.Printf("[MTProto] client %s: telemt is not installed, serving without the sponsor tag", c.ID)
+		} else if tcfg, err := telemtConfig(c.Secret, addr, adTag); err != nil {
+			log.Printf("[MTProto] client %s: %v, serving without the sponsor tag", c.ID, err)
+		} else {
+			cfg, bin, args = tcfg, tbin, []string{m.configFile(c.ID)}
+		}
+	}
 	if err := os.WriteFile(m.configFile(c.ID), []byte(cfg), 0o600); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, m.binary, "run", m.configFile(c.ID))
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return err
 	}
-	b := &backend{addr: addr, secret: c.Secret, cancel: cancel}
+	b := &backend{addr: addr, secret: c.Secret, adTag: adTag, cancel: cancel}
 	id := c.ID
 	m.backends[id] = b
 	go func() {
@@ -592,6 +608,14 @@ func (m *InboundManager) Save(id string, p Inbound) (Inbound, error) {
 	old := m.items[id]
 	if id != "" && old == nil {
 		return Inbound{}, os.ErrNotExist
+	}
+	if p.KeepAdTag && old != nil {
+		p.AdTag = old.AdTag
+	}
+	p.KeepAdTag = false
+	p.AdTag = strings.ToLower(strings.TrimSpace(p.AdTag))
+	if p.AdTag != "" && !adTagRe.MatchString(p.AdTag) {
+		return Inbound{}, errors.New("invalid ad_tag: expected 32 hex characters")
 	}
 	for otherID, other := range m.items {
 		if otherID != id && listenConflicts(address(&p), address(other)) {
