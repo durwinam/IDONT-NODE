@@ -1,6 +1,6 @@
-IDONT NODE 0.4.0
+IDONT NODE 0.4.2
 
-Release 0.4.0: live outbound ping, and optional Psiphon (--psiphon-config, --psiphon-country).
+Release 0.4.2: live outbound ping, and optional Psiphon (--psiphon-config, --psiphon-country).
 Install and --update now also download psiphon-tunnel-core (x86_64) to /usr/local/bin automatically (best-effort, never blocks the node), so the panel's Psiphon outbound works without extra steps.
 
 Compatibility and preservation:
